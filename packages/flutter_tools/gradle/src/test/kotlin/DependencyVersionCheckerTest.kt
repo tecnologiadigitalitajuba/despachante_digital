@@ -6,6 +6,7 @@ package com.flutter.gradle
 
 import com.android.build.api.AndroidPluginVersion
 import com.android.build.api.variant.AndroidComponentsExtension
+import com.android.build.api.variant.VariantBuilder
 import com.android.build.api.variant.Variant
 import com.flutter.gradle.DependencyVersionChecker.AGP_NAME
 import com.flutter.gradle.DependencyVersionChecker.GRADLE_NAME
@@ -434,7 +435,7 @@ private object MockProjectFactory {
         every { mockProject.gradle.gradleVersion } returns gradleVersion
 
         // AGP
-        val mockAndroidComponentsExtension = mockk<AndroidComponentsExtension<*, *, *>>()
+        val mockAndroidComponentsExtension = mockk<AndroidComponentsExtension<Any, VariantBuilder, Variant>>()
         every { mockProject.extensions.findByType(AndroidComponentsExtension::class.java) } returns mockAndroidComponentsExtension
         every { mockAndroidComponentsExtension.pluginVersion } returns agpVersion
 

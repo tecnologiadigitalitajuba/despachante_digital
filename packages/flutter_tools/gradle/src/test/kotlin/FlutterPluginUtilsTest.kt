@@ -641,7 +641,7 @@ class FlutterPluginUtilsTest {
 
         every {
             project.extensions.getByType(AndroidComponentsExtension::class.java)
-        } returns androidComponents as AndroidComponentsExtension<*, *, *>
+        } returns androidComponents
         every { androidComponents.finalizeDsl(match<(Any) -> Unit> { true }) } returns Unit
 
         every { taskContainer.named("preBuild") } returns preBuildTaskProvider
@@ -696,7 +696,7 @@ class FlutterPluginUtilsTest {
 
         every {
             project.extensions.getByType(AndroidComponentsExtension::class.java)
-        } returns androidComponents as AndroidComponentsExtension<*, *, *>
+        } returns androidComponents
         every { androidComponents.finalizeDsl(match<(Any) -> Unit> { true }) } returns Unit
 
         every { taskContainer.named("preBuild") } returns preBuildTaskProvider
@@ -1025,7 +1025,7 @@ class FlutterPluginUtilsTest {
                 @TempDir tempDir: Path
             ) {
                 val subproject = mockk<Project>()
-                val mockBuildFile = mockk<File>()
+                val mockBuildFile = mockk<File>(relaxed = true)
                 val mockLogger = mockk<Logger>(relaxed = true)
 
                 every { subproject.buildFile } returns mockBuildFile
@@ -1862,7 +1862,7 @@ class FlutterPluginUtilsTest {
                 mockk<AndroidComponentsExtension<Any, VariantBuilder, Variant>>()
             every {
                 project.extensions.findByType(AndroidComponentsExtension::class.java)
-            } returns androidComponents as AndroidComponentsExtension<*, *, *>
+            } returns androidComponents
             every { androidComponents.finalizeDsl(capture(finalizeDslSlot)) } returns Unit
         }
 
@@ -2649,7 +2649,7 @@ class FlutterPluginUtilsTest {
     @Test
     fun `addTaskForPrintBuildVariants adds task for printing build variants`() {
         val project = mockk<Project>()
-        val androidComponents = mockk<AndroidComponentsExtension<*, *, *>>(relaxed = true)
+        val androidComponents = mockk<AndroidComponentsExtension<Any, VariantBuilder, Variant>>(relaxed = true)
         val listProperty = mockk<org.gradle.api.provider.ListProperty<String>>(relaxed = true)
 
         every { project.extensions } returns mockk()

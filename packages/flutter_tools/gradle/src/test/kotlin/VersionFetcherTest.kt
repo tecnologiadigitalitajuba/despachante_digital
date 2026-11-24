@@ -6,6 +6,8 @@ package com.flutter.gradle
 
 import com.android.build.api.AndroidPluginVersion
 import com.android.build.api.variant.AndroidComponentsExtension
+import com.android.build.api.variant.Variant
+import com.android.build.api.variant.VariantBuilder
 import com.flutter.gradle.testing.setAgpKotlinVersionToNull
 import io.mockk.every
 import io.mockk.mockk
@@ -36,7 +38,7 @@ class VersionFetcherTest {
     fun `getAGPVersion returns version when agpVersion is set`() {
         val agpVersion = AndroidPluginVersion(8, 3, 0)
         val project = mockk<Project>()
-        val mockAndroidComponentsExtension = mockk<AndroidComponentsExtension<*, *, *>>()
+        val mockAndroidComponentsExtension = mockk<AndroidComponentsExtension<Any, VariantBuilder, Variant>>()
         every { project.extensions.findByType(AndroidComponentsExtension::class.java) } returns mockAndroidComponentsExtension
         every { mockAndroidComponentsExtension.pluginVersion } returns agpVersion
         assertEquals(VersionFetcher.getAGPVersion(project).toString(), agpVersion.toString())

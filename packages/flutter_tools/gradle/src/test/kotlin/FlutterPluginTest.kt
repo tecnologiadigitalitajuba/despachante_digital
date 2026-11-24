@@ -6,6 +6,8 @@ import com.android.build.api.dsl.ApplicationExtension
 import com.android.build.api.dsl.CommonExtension
 import com.android.build.api.dsl.LibraryExtension
 import com.android.build.api.variant.AndroidComponentsExtension
+import com.android.build.api.variant.Variant
+import com.android.build.api.variant.VariantBuilder
 import com.android.build.gradle.AbstractAppExtension
 import com.android.build.gradle.BaseExtension
 import com.android.build.gradle.api.AndroidSourceDirectorySet
@@ -59,7 +61,7 @@ class FlutterPluginTest {
             )
         val mockLibraryExtension = mockk<LibraryExtension>(relaxed = true)
         every { project.extensions.findByType(AbstractAppExtension::class.java) } returns mockAbstractAppExtension
-        val mockAndroidComponentsExtension = mockk<AndroidComponentsExtension<*, *, *>>(relaxed = true)
+        val mockAndroidComponentsExtension = mockk<AndroidComponentsExtension<Any, VariantBuilder, Variant>>(relaxed = true)
         every { project.extensions.getByType(AndroidComponentsExtension::class.java) } returns mockAndroidComponentsExtension
         every { project.extensions.findByType(AndroidComponentsExtension::class.java) } returns mockAndroidComponentsExtension
         val mockSelector = mockk<com.android.build.api.variant.VariantSelector>(relaxed = true)
@@ -76,7 +78,7 @@ class FlutterPluginTest {
         every { project.extensions.create("flutter", any<Class<*>>()) } returns flutterExtension
         every { project.extensions.findByType(FlutterExtension::class.java) } returns flutterExtension
         val mockBaseExtension = mockk<BaseExtension>(relaxed = true)
-        val mockCommonExtension = mockk<CommonExtension<*, *, *, *, *, *>>(relaxed = true)
+        val mockCommonExtension = mockk<CommonExtension>(relaxed = true)
         val mockDebugBuildType = mockk<com.android.build.api.dsl.ApplicationBuildType>(relaxed = true)
         val mockReleaseBuildType = mockk<com.android.build.api.dsl.ApplicationBuildType>(relaxed = true)
 
@@ -86,10 +88,6 @@ class FlutterPluginTest {
         // Mock buildTypes on our new dual-purpose mock so AgpCommonExtensionWrapper can read them
         every { mockApplicationExtension.buildTypes.getByName("debug") } returns mockDebugBuildType
         every { mockApplicationExtension.buildTypes.getByName("release") } returns mockReleaseBuildType
-
-        // Keep the CommonExtension mocks just in case other parts of the plugin look for it
-        every { mockCommonExtension.buildTypes.getByName("debug") } returns mockDebugBuildType
-        every { mockCommonExtension.buildTypes.getByName("release") } returns mockReleaseBuildType
 
         every { project.extensions.findByType(BaseExtension::class.java) } returns mockBaseExtension
         every { project.extensions.findByType(CommonExtension::class.java) } returns mockCommonExtension
@@ -159,7 +157,7 @@ class FlutterPluginTest {
         every { project.extensions.findByType(AbstractAppExtension::class.java) } returns mockAbstractAppExtension
         every { project.extensions.getByType(AbstractAppExtension::class.java) } returns mockAbstractAppExtension
         every { project.extensions.findByName("android") } returns mockAbstractAppExtension
-        val mockAndroidComponentsExtension = mockk<AndroidComponentsExtension<*, *, *>>(relaxed = true)
+        val mockAndroidComponentsExtension = mockk<AndroidComponentsExtension<Any, VariantBuilder, Variant>>(relaxed = true)
         every { project.extensions.getByType(AndroidComponentsExtension::class.java) } returns mockAndroidComponentsExtension
         every { project.extensions.findByType(AndroidComponentsExtension::class.java) } returns mockAndroidComponentsExtension
         val mockSelector = mockk<com.android.build.api.variant.VariantSelector>(relaxed = true)
@@ -173,7 +171,7 @@ class FlutterPluginTest {
         every { project.extensions.create("flutter", any<Class<*>>()) } returns flutterExtension
         every { project.extensions.findByType(FlutterExtension::class.java) } returns flutterExtension
         val mockBaseExtension = mockk<BaseExtension>(relaxed = true)
-        val mockCommonExtension = mockk<CommonExtension<*, *, *, *, *, *>>(relaxed = true)
+        val mockCommonExtension = mockk<CommonExtension>(relaxed = true)
         val mockDebugBuildType = mockk<com.android.build.api.dsl.ApplicationBuildType>(relaxed = true)
         val mockReleaseBuildType = mockk<com.android.build.api.dsl.ApplicationBuildType>(relaxed = true)
 
@@ -183,10 +181,6 @@ class FlutterPluginTest {
         // Mock buildTypes on our new dual-purpose mock so AgpCommonExtensionWrapper can read them
         every { mockApplicationExtension.buildTypes.getByName("debug") } returns mockDebugBuildType
         every { mockApplicationExtension.buildTypes.getByName("release") } returns mockReleaseBuildType
-
-        // Keep the CommonExtension mocks just in case other parts of the plugin look for it
-        every { mockCommonExtension.buildTypes.getByName("debug") } returns mockDebugBuildType
-        every { mockCommonExtension.buildTypes.getByName("release") } returns mockReleaseBuildType
 
         every { project.extensions.findByType(BaseExtension::class.java) } returns mockBaseExtension
         every { project.extensions.findByType(CommonExtension::class.java) } returns mockCommonExtension
