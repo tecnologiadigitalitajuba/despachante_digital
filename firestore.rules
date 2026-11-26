@@ -1,0 +1,257 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function isAdmin() {
+      return signedIn() && request.auth.token.admin == true;
+    }
+
+    function userPath(uid) {
+      return /databases/$(database)/documents/usuarios/$(uid);
+    }
+
+    function isStaff() {
+      return isAdmin()
+        || (signedIn()
+          && exists(userPath(request.auth.uid))
+          && get(userPath(request.auth.uid)).data.papel == 'despachante');
+    }
+
+    function owns(data) {
+      return signedIn() && data.ownerUid == request.auth.uid;
+    }
+
+    function hasAttachmentType(attachments, documentType) {
+      return attachments is list
+        && ((attachments.size() > 0
+              && attachments[0].tipoDocumento == documentType)
+          || (attachments.size() > 1
+              && attachments[1].tipoDocumento == documentType)
+          || (attachments.size() > 2
+              && attachments[2].tipoDocumento == documentType));
+    }
+
+    function hasTransferAttachments(data, receiptType) {
+      return hasAttachmentType(data.anexos, receiptType)
+        && (data.get('campos', {}).get('compradorCnpj', 'false') == 'true'
+          ? (hasAttachmentType(data.anexos, 'Contrato Social da Empresa')
+            && hasAttachmentType(data.anexos, 'CNH dos Responsáveis'))
+          : hasAttachmentType(data.anexos, 'CNH do Comprador'));
+    }
+
+    function hasRequiredAttachments(data) {
+      return !(data.idServico in [
+          'transfer',
+          'transferencia_veiculo',
+          '1_emplacamento_pf',
+          '1_emplacamento_moto',
+          '1_emplacamento_pj',
+          'first_registration'
+        ])
+        || (data.idServico == 'transferencia_veiculo'
+          && hasTransferAttachments(data, 'ATPV-e / CRV Assinado'))
+        || (data.idServico == 'transfer'
+          && hasTransferAttachments(data, 'ATPV-e / recibo de compra e venda'))
+        || (data.idServico == '1_emplacamento_pf'
+          && hasAttachmentType(data.anexos, 'Nota Fiscal do Veículo (DANFE)')
+          && hasAttachmentType(data.anexos, 'CNH do Proprietário (CPF)'))
+        || (data.idServico == '1_emplacamento_moto'
+          && hasAttachmentType(data.anexos, 'Nota Fiscal da Moto (DANFE)')
+          && hasAttachmentType(data.anexos, 'CNH do Proprietário (CPF)'))
+        || (data.idServico == '1_emplacamento_pj'
+          && hasAttachmentType(data.anexos, 'Nota Fiscal do Veículo (DANFE)')
+          && hasAttachmentType(data.anexos, 'Contrato Social / Estatuto')
+          && hasAttachmentType(data.anexos, 'Documento do Sócio Administrador'))
+        || (data.idServico == 'first_registration'
+          && hasAttachmentType(data.anexos, 'Nota fiscal do veículo')
+          && hasAttachmentType(data.anexos, 'CNH do Proprietário (CPF)'));
+    }
+
+    function validAttachmentUpdate() {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny([
+          'anexos',
+          'attachments'
+        ])
+        || (request.resource.data.anexos is list
+          && request.resource.data.anexos.size() > 0
+          && request.resource.data.attachments == request.resource.data.anexos
+          && hasRequiredAttachments(request.resource.data));
+    }
+
+    function validClientRequest() {
+      return signedIn()
+        && request.resource.data.keys().hasOnly([
+          'id',
+          'idServico',
+          'nomeServico',
+          'nomeCliente',
+          'telefoneCliente',
+          'criadoEm',
+          'campos',
+          'anexos',
+          'serviceId',
+          'serviceName',
+          'customerName',
+          'customerPhone',
+          'createdAt',
+          'fields',
+          'attachments',
+          'servicoTitulo',
+          'clienteNome',
+          'valor',
+          'status',
+          'pagamentoPermitido',
+          'pagamentoConfirmado',
+          'observacaoPendencia',
+          'vistoriaAgendada',
+          'placaAgendada',
+          'etapas',
+          'detranAutomationReady',
+          'documentosEmitidos',
+          'documentosEmitidosPaths',
+          'atualizadoEm',
+          'ownerUid',
+          'ownerEmail',
+          'clienteUid'
+        ])
+        && request.resource.data.ownerUid == request.auth.uid
+        && request.resource.data.ownerUid is string
+        && (!('clienteUid' in request.resource.data)
+          || request.resource.data.clienteUid == request.auth.uid)
+        && (!('status' in request.resource.data)
+          || request.resource.data.status == 'Aguardando Análise dos Documentos')
+        && (!('pagamentoPermitido' in request.resource.data)
+          || request.resource.data.pagamentoPermitido == false)
+        && (!('pagamentoConfirmado' in request.resource.data)
+          || request.resource.data.pagamentoConfirmado == false)
+        && !('pagamentoStatus' in request.resource.data)
+        && !('statusPagamento' in request.resource.data)
+        && !('checkoutUrl' in request.resource.data)
+        && (!('detranAutomationReady' in request.resource.data)
+          || request.resource.data.detranAutomationReady == false);
+    }
+
+    match /usuarios/{uid} {
+      allow read: if isStaff() || (signedIn() && request.auth.uid == uid);
+      allow create: if isStaff()
+        || (signedIn()
+          && request.auth.uid == uid
+          && request.resource.data.papel == 'cliente'
+          && request.resource.data.keys().hasOnly([
+            'nome',
+            'email',
+            'telefone',
+            'papel',
+            'provedor',
+            'criadoEm',
+            'atualizadoEm',
+            'ultimoPedidoId',
+            'ultimoServico',
+            'processoAtivo'
+          ]));
+      allow update: if isStaff()
+        || (signedIn()
+          && request.auth.uid == uid
+          && resource.data.papel == 'cliente'
+          && request.resource.data.papel == 'cliente'
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'nome',
+            'email',
+            'telefone',
+            'papel',
+            'provedor',
+            'atualizadoEm',
+            'ultimoPedidoId',
+            'ultimoServico',
+            'processoAtivo'
+          ]));
+      allow delete: if isStaff() || (signedIn() && request.auth.uid == uid);
+    }
+
+    match /catalogo_servicos/{serviceId} {
+      allow read: if true;
+      allow create, update, delete: if isStaff();
+    }
+
+    match /solicitacoes_servico/{requestId} {
+      allow read: if isStaff() || owns(resource.data);
+      allow create: if isStaff() || validClientRequest();
+      allow update: if isStaff()
+        || (owns(resource.data)
+          && request.resource.data.ownerUid == resource.data.ownerUid
+          && (!('clienteUid' in resource.data)
+            || request.resource.data.clienteUid == resource.data.clienteUid)
+          && request.resource.data.keys().hasOnly([
+            'id',
+            'idServico',
+            'nomeServico',
+            'nomeCliente',
+            'telefoneCliente',
+            'criadoEm',
+            'campos',
+            'anexos',
+            'serviceId',
+            'serviceName',
+            'customerName',
+            'customerPhone',
+            'createdAt',
+            'fields',
+            'attachments',
+            'servicoTitulo',
+            'clienteNome',
+            'valor',
+            'status',
+            'pagamentoPermitido',
+            'pagamentoConfirmado',
+            'observacaoPendencia',
+            'vistoriaAgendada',
+            'placaAgendada',
+            'etapas',
+            'detranAutomationReady',
+            'atualizadoEm',
+            'ownerUid',
+            'ownerEmail',
+            'clienteUid'
+          ])
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'id',
+            'idServico',
+            'nomeServico',
+            'criadoEm',
+            'serviceId',
+            'serviceName',
+            'createdAt',
+            'campos',
+            'fields',
+            'anexos',
+            'attachments',
+            'nomeCliente',
+            'clienteNome',
+            'customerName',
+            'telefoneCliente',
+            'customerPhone',
+            'clientFcmTokens',
+            'vistoriaAgendada',
+            'placaAgendada',
+            'atualizadoEm'
+          ])
+          && validAttachmentUpdate());
+      allow delete: if isStaff() || owns(resource.data);
+
+      match /{subcollection}/{documentId} {
+        allow read: if isStaff()
+          || (subcollection == 'cobrancas'
+            && owns(get(/databases/$(database)/documents/solicitacoes_servico/$(requestId)).data));
+        allow write: if isStaff();
+      }
+    }
+
+    match /{document=**} {
+      allow read, write: if isStaff();
+    }
+  }
+}

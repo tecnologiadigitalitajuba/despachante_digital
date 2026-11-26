@@ -1,0 +1,34 @@
+rules_version = '2';
+
+service firebase.storage {
+  match /b/{bucket}/o {
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function isStaff() {
+      return signedIn()
+        && (request.auth.token.admin == true
+          || (firestore.exists(/databases/(default)/documents/usuarios/$(request.auth.uid))
+              && firestore.get(/databases/(default)/documents/usuarios/$(request.auth.uid)).data.papel == 'despachante'));
+    }
+
+    // Permite leitura e escrita de anexos das solicitações para qualquer usuário autenticado.
+    // O uso de {allPaths=**} permite operações de listagem (listAll) e download em qualquer profundidade.
+    match /solicitacoes/{allPaths=**} {
+      allow read, write: if signedIn();
+    }
+
+    // Permite leitura de documentos emitidos (CRLV, CNH, IPVA) para usuários autenticados.
+    // Escrita e exclusão restritas à equipe (despachante/admin).
+    match /documentos_emitidos/{allPaths=**} {
+      allow read: if signedIn();
+      allow create, update, delete: if isStaff();
+    }
+
+    // Regra fallback para qualquer outro caminho no bucket para usuários autenticados.
+    match /{allPaths=**} {
+      allow read, write: if signedIn();
+    }
+  }
+}

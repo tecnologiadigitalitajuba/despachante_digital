@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "988917406863",
+    "project_id": "aplicativo-despachante-online",
+    "storage_bucket": "aplicativo-despachante-online.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:988917406863:android:3420971c4bebd79491a4fa",
+        "android_client_info": {
+          "package_name": "com.example.aprendizado_flutter"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyD6KJlXRiPkO_O5WV-4OJlHWV8RfufGa8E"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
