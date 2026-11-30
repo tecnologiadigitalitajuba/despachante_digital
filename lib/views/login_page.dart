@@ -117,6 +117,8 @@ class _LoginPageState extends State<LoginPage> {
     try {
       if (provedor == 'Google') {
         await _socialAuthService.signInWithGoogle();
+      } else if (provedor == 'Apple') {
+        await _socialAuthService.signInWithApple();
       } else {
         await _socialAuthService.signInWithFacebook();
       }
@@ -377,6 +379,25 @@ class _LoginPageState extends State<LoginPage> {
                         : () => _entrarComProvedor('Google'),
                     icon: const Icon(Icons.g_mobiledata, size: 25),
                     label: const Text('Continuar com Google'),
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: Colors.white,
+                      side: const BorderSide(color: Color(0xFF334155)),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                SizedBox(
+                  width: double.infinity,
+                  height: 48,
+                  child: OutlinedButton.icon(
+                    onPressed: _isLoading
+                        ? null
+                        : () => _entrarComProvedor('Apple'),
+                    icon: const Icon(Icons.apple, size: 22),
+                    label: const Text('Continuar com Apple'),
                     style: OutlinedButton.styleFrom(
                       foregroundColor: Colors.white,
                       side: const BorderSide(color: Color(0xFF334155)),

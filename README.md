@@ -39,7 +39,19 @@ Account creation/sign-in is requested only after the team authorizes payment.
 The customer then verifies by SMS the phone number entered with the request; a
 callable Function checks the verified number and transfers ownership of the
 request to that account.
-Email/password, Google, and Facebook sign-in are supported.
+Email/password, Google, Facebook, and Apple sign-in are supported.
+
+## Public web app
+
+Every push to `master` builds the Flutter web app and deploys it to GitHub Pages
+at `https://tecnologiadigitalitajuba.github.io/despachante_digital/`. Enable
+**Settings > Pages > Build and deployment > Source: GitHub Actions** once in
+the repository to allow the workflow to publish.
+
+For Firebase Authentication on the Pages site, add
+`tecnologiadigitalitajuba.github.io` under **Authentication > Settings >
+Authorized domains**. Apple sign-in on web also requires the Apple provider
+credentials and Service ID return URL documented below.
 
 Firestore ownership is based on the Firebase Authentication UID, not the
 Firebase Cloud Messaging device token. Creating an account from an anonymous
@@ -49,9 +61,14 @@ Customers can access only their own profile and requests; staff accounts with
 `papel: "despachante"` and admins with the `admin: true` custom claim have full
 access.
 
-Enable Anonymous, Phone, Email/Password, Google, and Facebook under Firebase
-Authentication providers. Configure the OAuth client credentials in Firebase
-and add the Firebase OAuth redirect URI to the Facebook Login product settings.
+Enable Anonymous, Phone, Email/Password, Google, Facebook, and Apple under
+Firebase Authentication providers. For Apple, configure the Apple Developer
+Service ID, Team ID, Key ID, and private key in Firebase Authentication, and add
+`https://aplicativo-despachante-online.firebaseapp.com/__/auth/handler` as the
+Service ID return URL in Apple Developer. The iOS App ID also needs the Sign in
+with Apple capability enabled and its provisioning profile regenerated.
+Configure the other OAuth client credentials in Firebase and add the Firebase
+OAuth redirect URI to the Facebook Login product settings.
 Google sign-in on Android also requires the release signing certificate SHA-1
 and SHA-256 fingerprints to be registered in Firebase; download the updated
 `google-services.json` afterward. Deploy the `claimServiceRequest` callable

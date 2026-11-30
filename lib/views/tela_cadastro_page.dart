@@ -134,6 +134,8 @@ class _TelaCadastroPageState extends State<TelaCadastroPage> {
     try {
       if (provedor == 'Google') {
         await _socialAuthService.signInWithGoogle();
+      } else if (provedor == 'Apple') {
+        await _socialAuthService.signInWithApple();
       } else {
         await _socialAuthService.signInWithFacebook();
       }
@@ -436,6 +438,25 @@ class _TelaCadastroPageState extends State<TelaCadastroPage> {
                         : () => _cadastrarComProvedor('Google'),
                     icon: const Icon(Icons.g_mobiledata, size: 25),
                     label: const Text('Continuar com Google'),
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: Colors.white,
+                      side: const BorderSide(color: Color(0xFF334155)),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                SizedBox(
+                  width: double.infinity,
+                  height: 48,
+                  child: OutlinedButton.icon(
+                    onPressed: _isLoading
+                        ? null
+                        : () => _cadastrarComProvedor('Apple'),
+                    icon: const Icon(Icons.apple, size: 22),
+                    label: const Text('Continuar com Apple'),
                     style: OutlinedButton.styleFrom(
                       foregroundColor: Colors.white,
                       side: const BorderSide(color: Color(0xFF334155)),

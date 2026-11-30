@@ -14,6 +14,13 @@ class SocialAuthService {
     return _signIn(GoogleAuthProvider());
   }
 
+  Future<UserCredential> signInWithApple() {
+    final provider = AppleAuthProvider()
+      ..addScope('email')
+      ..addScope('name');
+    return _signIn(provider);
+  }
+
   Future<UserCredential> signInWithFacebook() {
     final provider = FacebookAuthProvider()..addScope('email');
     return _signIn(provider);
