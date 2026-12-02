@@ -6,4 +6,6 @@ class WebDownloadHelper {
     String fileName,
     String mimeType,
   ) {}
+
+  static void promptPwaInstall() {}
 }

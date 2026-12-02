@@ -31,6 +31,21 @@
 
   <title>AutoDespachante MG</title>
   <link rel="manifest" href="manifest.json">
+  <script>
+    let deferredPrompt;
+    window.addEventListener('beforeinstallprompt', (e) => {
+      e.preventDefault();
+      deferredPrompt = e;
+    });
+
+    window.showInstallPrompt = async () => {
+      if (deferredPrompt) {
+        deferredPrompt.prompt();
+        const { outcome } = await deferredPrompt.userChoice;
+        deferredPrompt = null;
+      }
+    };
+  </script>
 </head>
 <body>
   <!--

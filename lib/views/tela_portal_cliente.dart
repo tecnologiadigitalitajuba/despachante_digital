@@ -21,6 +21,7 @@ import '../services/active_order_storage.dart';
 import '../services/client_notification_service.dart';
 import '../services/mercado_pago_cobranca_service.dart';
 import '../services/service_catalog_repository.dart';
+import '../services/web_download_helper.dart';
 import 'admin_kanban_page.dart';
 import 'admin_servicos_page.dart';
 import 'perfil_usuario_page.dart';
@@ -577,6 +578,78 @@ class _TelaPortalClienteState extends State<TelaPortalCliente>
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
+                        if (kIsWeb) ...[
+                          Container(
+                            width: double.infinity,
+                            margin: const EdgeInsets.only(bottom: 24),
+                            padding: const EdgeInsets.all(16),
+                            decoration: BoxDecoration(
+                              gradient: const LinearGradient(
+                                colors: [Color(0xFF2563EB), Color(0xFF1D4ED8)],
+                                begin: Alignment.topLeft,
+                                end: Alignment.bottomRight,
+                              ),
+                              borderRadius: BorderRadius.circular(16),
+                              boxShadow: const [
+                                BoxShadow(
+                                  color: Colors.black26,
+                                  blurRadius: 10,
+                                  offset: Offset(0, 4),
+                                ),
+                              ],
+                            ),
+                            child: Row(
+                              children: [
+                                Container(
+                                  padding: const EdgeInsets.all(10),
+                                  decoration: BoxDecoration(
+                                    color: Colors.white.withValues(alpha: 0.2),
+                                    borderRadius: BorderRadius.circular(12),
+                                  ),
+                                  child: const Icon(Icons.install_mobile_rounded, color: Colors.white, size: 28),
+                                ),
+                                const SizedBox(width: 14),
+                                const Expanded(
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        'Instale o Aplicativo no seu Celular!',
+                                        style: TextStyle(
+                                          color: Colors.white,
+                                          fontWeight: FontWeight.bold,
+                                          fontSize: 15,
+                                        ),
+                                      ),
+                                      SizedBox(height: 3),
+                                      Text(
+                                        'Acesse rápido direto da sua tela inicial, sem ocupar memória.',
+                                        style: TextStyle(
+                                          color: Color(0xFFDBEAFE),
+                                          fontSize: 12,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                const SizedBox(width: 10),
+                                ElevatedButton.icon(
+                                  onPressed: () => WebDownloadHelper.promptPwaInstall(),
+                                  icon: const Icon(Icons.download_rounded, size: 16),
+                                  label: const Text('Instalar App'),
+                                  style: ElevatedButton.styleFrom(
+                                    backgroundColor: Colors.white,
+                                    foregroundColor: const Color(0xFF2563EB),
+                                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                                    textStyle: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12),
+                                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+
                         // SEÇÃO 1: RESUMO DO PROCESSO EM ANDAMENTO
                         _buildActiveProcessSection(),
 

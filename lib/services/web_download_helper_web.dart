@@ -2,6 +2,7 @@
 
 import 'dart:convert';
 import 'dart:html' as html;
+import 'dart:js' as js;
 
 class WebDownloadHelper {
   static void openUrlInNewTab(String url) {
@@ -28,6 +29,14 @@ class WebDownloadHelper {
       anchor.click();
       anchor.remove();
       html.Url.revokeObjectUrl(url);
+    } catch (e) {
+      // ignore
+    }
+  }
+
+  static void promptPwaInstall() {
+    try {
+      js.context.callMethod('showInstallPrompt');
     } catch (e) {
       // ignore
     }
