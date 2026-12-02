@@ -1,18 +1,54 @@
-import 'dart:math' as math;
 import 'dart:async';
 
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_core/firebase_core.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:url_launcher/url_launcher.dart';
 
-import '../models/services/servico_base.dart';
+import '../main.dart';
+import '../dialogs/agendar_instalacao_placa_dialog.dart';
+import '../dialogs/agendar_vistoria_dialog.dart';
+import '../firebase/FireStoreDB.dart';
+import '../models/services/emplacamento_moto_service.dart';
+import '../models/services/emplacamento_pf_service.dart';
+import '../models/services/emplacamento_pj_service.dart';
 import '../models/services/registro_servicos.dart';
+import '../models/services/servico_base.dart';
+import '../models/services/transferencia_veiculo_service.dart';
 import '../services/active_order_storage.dart';
 import '../services/client_notification_service.dart';
+import '../services/mercado_pago_cobranca_service.dart';
 import '../services/service_catalog_repository.dart';
+import 'admin_kanban_page.dart';
+import 'admin_servicos_page.dart';
+import 'perfil_usuario_page.dart';
 import 'service_upload_screen.dart';
 import 'tela_acompanhamento_processo.dart';
 import 'tela_principal_cliente.dart';
+
+class _CatalogServiceItem {
+  final int id;
+  final String category;
+  final String categoryLabel;
+  final IconData icon;
+  final String title;
+  final String desc;
+  final String eta;
+  final ServicoBase? servicoBase;
+
+  const _CatalogServiceItem({
+    required this.id,
+    required this.category,
+    required this.categoryLabel,
+    required this.icon,
+    required this.title,
+    required this.desc,
+    required this.eta,
+    this.servicoBase,
+  });
+}
 
 class TelaPortalCliente extends StatefulWidget {
   const TelaPortalCliente({super.key});
@@ -25,42 +61,137 @@ typedef ClientPortalPage = TelaPortalCliente;
 
 class _TelaPortalClienteState extends State<TelaPortalCliente>
     with WidgetsBindingObserver {
+  // Paleta reativa ao tema Claro/Escuro
+  bool get _isDark => Theme.of(context).brightness == Brightness.dark;
+
+  Color get colBg => _isDark ? const Color(0xFF070B14) : const Color(0xFFF8FAFC);
+  Color get colCard => _isDark ? const Color(0xFF0F1623) : Colors.white;
+  Color get colSurface => _isDark ? const Color(0xFF141D2E) : const Color(0xFFF1F5F9);
+  Color get colBorderSubtle => _isDark ? const Color(0xFF1E293B) : const Color(0xFFE2E8F0);
+  Color get colTextTitle => _isDark ? Colors.white : const Color(0xFF0F172A);
+  Color get colTextMuted => _isDark ? const Color(0xFFCBD5E1) : const Color(0xFF64748B);
+
+  static const Color colBluePrimary = Color(0xFF2563EB);
+  static const Color colBlueLight = Color(0xFF2563EB);
+  static const Color colEmerald = Color(0xFF10B981);
+  static const Color colAmber = Color(0xFFF59E0B);
+
+  static const List<Map<String, String>> _categories = [
+    {'id': 'all', 'label': 'Todos (3)'},
+    {'id': '0km', 'label': 'Emplacamento'},
+    {'id': 'transferencia', 'label': 'Transferência'},
+  ];
+
+  List<_CatalogServiceItem> _servicesCatalog = [];
+
+  String _currentCategory = 'all';
   OrderModel? _activeOrder;
+  bool _isLoadingOrder = true;
+  bool _isStaff = false;
+  bool _pushNotificationsEnabled = false;
+  bool _isEnablingPushNotifications = false;
+
   final _serviceCatalogRepository = ServiceCatalogRepository();
-  List<ServicoBase> _services = RegistroServicos.todosServicos;
+  List<ServicoBase> _realServices = RegistroServicos.todosServicos;
   StreamSubscription<List<ServicoBase>>? _serviceSubscription;
   StreamSubscription<User?>? _authSubscription;
-  Object? _serviceCatalogError;
   int _activeOrderLoadGeneration = 0;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    MercadoPagoCobrancaService().ping();
+
+    _initCatalog();
     _loadActiveOrder();
+    _checkStaffStatus();
+
     if (Firebase.apps.isNotEmpty) {
-      _authSubscription = FirebaseAuth.instance.authStateChanges().listen(
-        (_) => _loadActiveOrder(),
-        onError: (Object error, StackTrace stackTrace) {
-          debugPrint('Falha ao acompanhar a autenticação no portal: $error');
-          debugPrintStack(stackTrace: stackTrace);
-        },
-      );
+      _authSubscription = FirebaseAuth.instance.authStateChanges().listen((_) {
+        if (mounted) setState(() {});
+        _loadActiveOrder();
+        _checkStaffStatus();
+      });
     }
+
     _serviceSubscription = _serviceCatalogRepository.streamActive().listen(
       (services) {
         if (!mounted) return;
         setState(() {
-          _services = services;
-          _serviceCatalogError = null;
+          _realServices = services;
+          _initCatalog();
         });
       },
       onError: (Object error, StackTrace stackTrace) {
-        debugPrint('Falha ao carregar o catálogo de serviços: $error');
-        debugPrintStack(stackTrace: stackTrace);
-        if (mounted) setState(() => _serviceCatalogError = error);
+        debugPrint('Erro ao escutar catálogo de serviços: $error');
       },
     );
+  }
+
+  void _initCatalog() {
+    _servicesCatalog = [
+      _CatalogServiceItem(
+        id: 1,
+        category: '0km',
+        categoryLabel: 'Emplacamento • Pessoa Física',
+        icon: Icons.directions_car_filled_rounded,
+        title: '1º Emplacamento Carro — Pessoa Física',
+        desc: 'Emplacamento de veículo 0 km para pessoa física, com suporte na documentação e no registro junto ao DETRAN-MG.',
+        eta: 'No mesmo dia a 1 dias útil',
+        servicoBase:
+            _findService('1_emplacamento_pf') ?? const EmplacamentoPfService(),
+      ),
+      _CatalogServiceItem(
+        id: 2,
+        category: '0km',
+        categoryLabel: 'Emplacamento • Moto',
+        icon: Icons.two_wheeler_rounded,
+        title: '1º Emplacamento Moto',
+        desc: 'Emplacamento de motocicleta 0 km, com suporte na documentação e no registro junto ao DETRAN-MG.',
+        eta: 'No mesmo dia a 1 dias útil',
+        servicoBase:
+            _findService('1_emplacamento_moto') ??
+            const EmplacamentoMotoService(),
+      ),
+      _CatalogServiceItem(
+        id: 3,
+        category: '0km',
+        categoryLabel: 'Emplacamento • Pessoa Jurídica',
+        icon: Icons.business_rounded,
+        title: '1º Emplacamento Carro — Pessoa Jurídica',
+        desc: 'Emplacamento de veículo 0 km registrado em nome de empresa, com orientação sobre a documentação necessária.',
+        eta: 'No mesmo dia a 1 dias útil',
+        servicoBase:
+            _findService('1_emplacamento_pj') ?? const EmplacamentoPjService(),
+      ),
+      _CatalogServiceItem(
+        id: 4,
+        category: 'transferencia',
+        categoryLabel: 'Transferência',
+        icon: Icons.sync_alt_rounded,
+        title: 'Transferência de Propriedade',
+        desc: 'Compra e venda de veículo em MG ou de outro estado, com ATPV-e e vistoria.',
+        eta: 'No mesmo dia a 1 dias útil',
+        servicoBase:
+            _findService('transferencia_veiculo') ??
+            const TransferenciaVeiculoService(),
+      ),
+    ];
+  }
+
+  ServicoBase? _findService(String id) {
+    try {
+      return _realServices.firstWhere(
+        (s) =>
+            s.id == id ||
+            s.id == '1_$id' ||
+            id == '1_${s.id}' ||
+            s.id.replaceAll('1_', '') == id.replaceAll('1_', ''),
+      );
+    } catch (_) {
+      return null;
+    }
   }
 
   @override
@@ -72,43 +203,131 @@ class _TelaPortalClienteState extends State<TelaPortalCliente>
   }
 
   @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    _loadActiveOrder();
-  }
-
-  @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       _loadActiveOrder();
+      _checkStaffStatus();
+    }
+  }
+
+  Future<void> _checkStaffStatus() async {
+    if (Firebase.apps.isEmpty) {
+      if (mounted) setState(() => _isStaff = false);
+      return;
+    }
+    final user = FirebaseAuth.instance.currentUser;
+    if (user == null || user.isAnonymous) {
+      if (mounted) setState(() => _isStaff = false);
+      return;
+    }
+    try {
+      final token = await user.getIdTokenResult(true);
+      final isAdmin = token.claims?['admin'] == true;
+      final doc = await FireStoreDB.firestore
+          .collection('usuarios')
+          .doc(user.uid)
+          .get();
+      final isStaffRole = doc.data()?['papel'] == 'despachante';
+      if (mounted) setState(() => _isStaff = isAdmin || isStaffRole);
+    } catch (_) {
+      if (mounted) setState(() => _isStaff = false);
     }
   }
 
   Future<void> _loadActiveOrder() async {
-    final generation = ++_activeOrderLoadGeneration;
+    debugPrint('[USER_FLOW] [PORTAL] Verificando pedido ativo do cliente...');
+    final gen = ++_activeOrderLoadGeneration;
     final active = await ActiveOrderStorage.getActiveOrder();
-    if (!mounted || generation != _activeOrderLoadGeneration) return;
+    debugPrint(
+      '[USER_FLOW] [PORTAL] Pedido ativo encontrado: ${active?.protocolo ?? 'Nenhum'}',
+    );
+    if (!mounted || gen != _activeOrderLoadGeneration) return;
 
     setState(() {
       _activeOrder = active;
+      _isLoadingOrder = false;
     });
 
     if (active != null) {
       try {
-        await ClientNotificationService.instance.registerForOrder(
-          active.protocolo,
-        );
-      } catch (error, stackTrace) {
-        debugPrint('Falha ao registrar notificações do processo: $error');
-        debugPrintStack(stackTrace: stackTrace);
+        final enabled = await ClientNotificationService.instance
+            .registerForOrder(active.protocolo);
+        if (mounted) {
+          setState(() => _pushNotificationsEnabled = enabled);
+        }
+      } catch (e) {
+        debugPrint('Registro de notificações: $e');
       }
     }
   }
 
-  void _selecionarServicoModal() {
+  Future<void> _enablePushNotifications() async {
+    final order = _activeOrder;
+    if (order == null || _isEnablingPushNotifications) return;
+
+    setState(() => _isEnablingPushNotifications = true);
+    try {
+      final enabled = await ClientNotificationService.instance.registerForOrder(
+        order.protocolo,
+        requestPermission: true,
+      );
+      if (mounted) {
+        setState(() => _pushNotificationsEnabled = enabled);
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _isEnablingPushNotifications = false);
+      }
+    }
+  }
+
+  void _copyProtocol(String protocol) {
+    Clipboard.setData(ClipboardData(text: protocol));
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Row(
+          children: [
+            const Icon(Icons.check_circle_rounded, color: colEmerald, size: 16),
+            const SizedBox(width: 8),
+            Text('Protocolo $protocol copiado!'),
+          ],
+        ),
+        backgroundColor: colSurface,
+        behavior: SnackBarBehavior.floating,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(10),
+          side: BorderSide(color: colEmerald.withValues(alpha: 0.4)),
+        ),
+        duration: const Duration(seconds: 3),
+      ),
+    );
+  }
+
+  Future<void> _solicitarServico(_CatalogServiceItem item) async {
+    debugPrint(
+      '[USER_FLOW] [CATALOGO] Usuário selecionou o serviço: ${item.title} (ID: ${item.id}). Abrindo tela de upload.',
+    );
+    final servicoParaUpload = item.servicoBase ?? _realServices.first;
+
+    final pedidoCriado = await Navigator.of(context).push<OrderModel>(
+      MaterialPageRoute(
+        builder: (_) => ServiceUploadScreen(servico: servicoParaUpload),
+      ),
+    );
+
+    if (!mounted) return;
+    if (pedidoCriado != null) {
+      setState(() => _activeOrder = pedidoCriado);
+      await ActiveOrderStorage.saveActiveOrder(pedidoCriado);
+    } else {
+      _loadActiveOrder();
+    }
+  }
+
+  void _abrirSeletorServicos() {
     showModalBottomSheet<void>(
       context: context,
-      backgroundColor: const Color(0xFF0F172A),
+      backgroundColor: colCard,
       isScrollControlled: true,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
@@ -128,134 +347,53 @@ class _TelaPortalClienteState extends State<TelaPortalCliente>
                   width: 40,
                   height: 4,
                   decoration: BoxDecoration(
-                    color: const Color(0xFF334155),
+                    color: colBorderSubtle,
                     borderRadius: BorderRadius.circular(2),
                   ),
                 ),
               ),
               const SizedBox(height: 12),
-              const Row(
-                children: [
-                  Icon(Icons.directions_car, color: Color(0xFF60A5FA)),
-                  SizedBox(width: 8),
-                  Text(
-                    'Selecione o Serviço Desejado',
-                    style: TextStyle(
-                      fontSize: 18,
-                      fontWeight: FontWeight.bold,
-                      color: Colors.white,
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 4),
-              const Text(
-                'Escolha uma das opções abaixo para enviar os documentos e dar entrada no seu processo:',
-                style: TextStyle(fontSize: 12, color: Color(0xFF94A3B8)),
-              ),
-              if (_serviceCatalogError != null) ...[
-                const SizedBox(height: 8),
-                const Text(
-                  'Não foi possível atualizar o catálogo. Os serviços disponíveis anteriormente continuam aparecendo.',
-                  style: TextStyle(color: Color(0xFFFCA5A5), fontSize: 12),
+              Text(
+                'Escolha o Serviço Desejado',
+                style: TextStyle(
+                  fontSize: 18,
+                  fontWeight: FontWeight.bold,
+                  color: colTextTitle,
                 ),
-              ],
-              const SizedBox(height: 16),
+              ),
+              const SizedBox(height: 12),
               Expanded(
                 child: ListView.builder(
                   controller: scrollController,
-                  itemCount: _services.length,
+                  itemCount: _servicesCatalog.length,
                   itemBuilder: (context, index) {
-                    final service = _services[index];
-                    final value = service.valorHonorarios
-                        .toStringAsFixed(2)
-                        .replaceAll('.', ',');
-
-                    return Card(
-                      color: const Color(0xFF020617),
-                      margin: const EdgeInsets.only(bottom: 12),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(14),
-                        side: const BorderSide(color: Color(0xFF1E293B)),
+                    final srv = _servicesCatalog[index];
+                    return Container(
+                      margin: const EdgeInsets.only(bottom: 10),
+                      decoration: BoxDecoration(
+                        color: colBg,
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: colBorderSubtle),
                       ),
                       child: ListTile(
-                        contentPadding: const EdgeInsets.all(14),
-                        leading: Container(
-                          padding: const EdgeInsets.all(10),
-                          decoration: BoxDecoration(
-                            color: const Color(0xFF2563EB)
-                                .withValues(alpha: 0.15),
-                            borderRadius: BorderRadius.circular(10),
-                          ),
-                          child: Icon(
-                            service.icone,
-                            color: const Color(0xFF60A5FA),
+                        leading: Icon(srv.icon, color: colBluePrimary),
+                        title: Text(
+                          srv.title,
+                          style: TextStyle(
+                            fontWeight: FontWeight.bold,
+                            color: colTextTitle,
                           ),
                         ),
-                        title: Row(
-                          children: [
-                            Expanded(
-                              child: Text(
-                                service.titulo,
-                                style: const TextStyle(
-                                  fontWeight: FontWeight.bold,
-                                  fontSize: 14,
-                                  color: Colors.white,
-                                ),
-                              ),
-                            ),
-                            if (service.isCnpj)
-                              Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 6,
-                                  vertical: 2,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: const Color(0xFF2563EB)
-                                      .withValues(alpha: 0.2),
-                                  borderRadius: BorderRadius.circular(4),
-                                ),
-                                child: const Text(
-                                  'CNPJ',
-                                  style: TextStyle(
-                                    fontSize: 9,
-                                    color: Color(0xFF60A5FA),
-                                    fontWeight: FontWeight.bold,
-                                  ),
-                                ),
-                              ),
-                          ],
+                        subtitle: Text(
+                          srv.desc,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontSize: 11, color: colTextMuted),
                         ),
-                        subtitle: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            const SizedBox(height: 4),
-                            Text(
-                              service.subtitulo,
-                              style: const TextStyle(
-                                fontSize: 12,
-                                color: Color(0xFF94A3B8),
-                              ),
-                            ),
-                            const SizedBox(height: 6),
-                            Text(
-                              'Honorários: R\$ $value',
-                              style: const TextStyle(
-                                color: Color(0xFF34D399),
-                                fontWeight: FontWeight.bold,
-                                fontSize: 12,
-                              ),
-                            ),
-                          ],
-                        ),
-                        trailing: const Icon(
-                          Icons.arrow_forward_ios,
-                          size: 14,
-                          color: Color(0xFF60A5FA),
-                        ),
+                        trailing: const Icon(Icons.arrow_forward_ios, size: 14),
                         onTap: () {
                           Navigator.pop(context);
-                          _abrirServicoUpload(service);
+                          _solicitarServico(srv);
                         },
                       ),
                     );
@@ -269,133 +407,1632 @@ class _TelaPortalClienteState extends State<TelaPortalCliente>
     );
   }
 
-  Future<void> _abrirServicoUpload(ServicoBase service) async {
-    final pedidoRetornado = await Navigator.of(context).push<OrderModel>(
-      MaterialPageRoute(builder: (_) => ServiceUploadScreen(servico: service)),
-    );
-    if (!mounted) return;
-    if (pedidoRetornado != null) {
-      setState(() => _activeOrder = pedidoRetornado);
+  void _abrirAcompanhamento(OrderModel order) {
+    Navigator.of(context)
+        .push(
+          MaterialPageRoute(
+            builder: (_) => TelaAcompanhamentoProcesso(
+              pedido: order,
+              onVoltarAoCatalogo: () => Navigator.pop(context),
+            ),
+          ),
+        )
+        .then((_) => _loadActiveOrder());
+  }
+
+  void _abrirPagamento(OrderModel order) {
+    _abrirAcompanhamento(order);
+  }
+
+  void _abrirAgendamentoVistoria(OrderModel order) {
+    if (!order.pagamentoConfirmado) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'O pagamento precisa estar confirmado antes de agendar a vistoria.',
+          ),
+          backgroundColor: Color(0xFFF59E0B),
+        ),
+      );
+      return;
     }
+    showDialog(
+      context: context,
+      builder: (_) => AgendarVistoriaDialog(
+        onAgendamentoConfirmado: (dataHora) async {
+          final novoPedido = OrderModel(
+            protocolo: order.protocolo,
+            servicoTitulo: order.servicoTitulo,
+            clienteNome: order.clienteNome,
+            telefoneCliente: order.telefoneCliente,
+            valor: order.valor,
+            status: 'Vistoria agendada para $dataHora',
+            pagamentoConfirmado: order.pagamentoConfirmado,
+            pagamentoPermitido: order.pagamentoPermitido,
+            observacaoPendencia: order.observacaoPendencia,
+            vistoriaAgendada: dataHora,
+            placaAgendada: order.placaAgendada,
+            documentosEmitidos: order.documentosEmitidos,
+            documentosEmitidosPaths: order.documentosEmitidosPaths,
+            arquivos: order.arquivos,
+            arquivosPaths: order.arquivosPaths,
+            etapas: order.etapas,
+          );
+          try {
+            await ActiveOrderStorage.saveActiveOrder(
+              novoPedido,
+              requireFirestoreSync: true,
+            );
+          } catch (error, stackTrace) {
+            debugPrint('Falha ao salvar agendamento da vistoria: $error');
+            debugPrintStack(stackTrace: stackTrace);
+            if (mounted) {
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(
+                  content: Text(
+                    'Erro ao sincronizar agendamento com o servidor: $error',
+                  ),
+                  backgroundColor: const Color(0xFFDC2626),
+                ),
+              );
+            }
+            return;
+          }
+          if (mounted) {
+            setState(() => _activeOrder = novoPedido);
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                content: Text('Vistoria agendada com sucesso para $dataHora!'),
+                backgroundColor: const Color(0xFF10B981),
+              ),
+            );
+          }
+        },
+      ),
+    );
+  }
+
+  void _abrirAgendamentoPlacas(OrderModel order) {
+    final detranApproved =
+        order.etapas.any(
+          (e) => e.titulo.toLowerCase().contains('detran') && e.concluida,
+        ) ||
+        ActiveOrderStorage.isDetranPlateApprovalRecorded(order);
+
+    if (!detranApproved) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'O agendamento da instalação de placas só será liberado após a liberação do DETRAN.',
+          ),
+          backgroundColor: Color(0xFFF59E0B),
+        ),
+      );
+      return;
+    }
+    showDialog(
+      context: context,
+      builder: (_) => AgendarInstalacaoPlacaDialog(
+        onAgendamentoConfirmado: (dataHora) async {
+          final novoPedido = OrderModel(
+            protocolo: order.protocolo,
+            servicoTitulo: order.servicoTitulo,
+            clienteNome: order.clienteNome,
+            telefoneCliente: order.telefoneCliente,
+            valor: order.valor,
+            status: 'Instalação de placas agendada para $dataHora',
+            pagamentoConfirmado: order.pagamentoConfirmado,
+            pagamentoPermitido: order.pagamentoPermitido,
+            observacaoPendencia: order.observacaoPendencia,
+            vistoriaAgendada: order.vistoriaAgendada,
+            placaAgendada: dataHora,
+            documentosEmitidos: order.documentosEmitidos,
+            documentosEmitidosPaths: order.documentosEmitidosPaths,
+            arquivos: order.arquivos,
+            arquivosPaths: order.arquivosPaths,
+            etapas: order.etapas,
+          );
+          await ActiveOrderStorage.saveActiveOrder(novoPedido);
+          setState(() => _activeOrder = novoPedido);
+        },
+      ),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
-    return SingleChildScrollView(
-      padding: const EdgeInsets.all(16),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          _buildHeroBanner(),
-          const SizedBox(height: 24),
-          _buildActiveProcessesSection(),
-          const SizedBox(height: 24),
-          const Text(
-            'Escolha um serviço',
-            style: TextStyle(
-              fontSize: 17,
-              fontWeight: FontWeight.bold,
-              color: Colors.white,
+    final user = Firebase.apps.isEmpty
+        ? null
+        : FirebaseAuth.instance.currentUser;
+    final displayName = user?.displayName?.trim();
+    final userName = displayName?.isNotEmpty == true
+        ? displayName!
+        : (user?.email?.split('@').first ?? 'Entrar / Cadastrar');
+    final initials = userName.split(' ').take(2).map((p) {
+      return p.isNotEmpty ? p[0].toUpperCase() : '';
+    }).join();
+
+    return Scaffold(
+      backgroundColor: colBg,
+      body: SafeArea(
+        child: Column(
+          children: [
+            // HEADER FIXO NO ESTILO OFICIAL DO HTML
+            _buildHeader(
+              userName: userName,
+              initials: initials.isEmpty ? 'LL' : initials,
+              isLoggedIn: user != null && !user.isAnonymous,
             ),
-          ),
-          const SizedBox(height: 12),
-          _buildFastActionsGrid(),
-        ],
+
+            // CONTEÚDO PRINCIPAL ROLÁVEL
+            Expanded(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 20,
+                  vertical: 24,
+                ),
+                child: Center(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 1152),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        // SEÇÃO 1: RESUMO DO PROCESSO EM ANDAMENTO
+                        _buildActiveProcessSection(),
+
+                        const SizedBox(height: 28),
+
+                        // SEÇÃO 2: SERVIÇOS DISPONÍVEIS
+                        const SizedBox(height: 28),
+                        _buildServicesCatalogSection(),
+
+                        const SizedBox(height: 48),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
 
-  Widget _buildHeroBanner() {
+  // ==================== HEADER OFICIAL ====================
+  Widget _buildHeader({
+    required String userName,
+    required String initials,
+    required bool isLoggedIn,
+  }) {
     return Container(
       width: double.infinity,
-      padding: const EdgeInsets.all(24),
       decoration: BoxDecoration(
-        gradient: const LinearGradient(
-          colors: [Color(0xFF1E3A8A), Color(0xFF0F172A), Color(0xFF312E81)],
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-        ),
-        borderRadius: BorderRadius.circular(20),
-        border: Border.all(
-          color: const Color(0xFF2563EB).withValues(alpha: 0.3),
-        ),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: 0.3),
-            blurRadius: 16,
-            offset: const Offset(0, 4),
-          ),
-        ],
+        color: _isDark ? const Color(0xE6070B14) : Colors.white,
+        border: Border(bottom: BorderSide(color: colBorderSubtle)),
       ),
-      child: Stack(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+      child: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 1152),
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final isWide = constraints.maxWidth > 750;
+
+              final actionsWidget = Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (_isStaff) ...[
+                    IconButton(
+                      tooltip: 'Painel Despachante (Kanban)',
+                      icon: const Icon(
+                        Icons.business_center_rounded,
+                        color: colEmerald,
+                        size: 20,
+                      ),
+                      onPressed: () {
+                        Navigator.push(
+                          context,
+                          MaterialPageRoute(
+                            builder: (_) => const AdminKanbanPage(),
+                          ),
+                        ).then((_) => _loadActiveOrder());
+                      },
+                    ),
+                    IconButton(
+                      tooltip: 'Gerenciar Serviços',
+                      icon: const Icon(
+                        Icons.miscellaneous_services_rounded,
+                        color: colBlueLight,
+                        size: 20,
+                      ),
+                      onPressed: () {
+                        Navigator.push(
+                          context,
+                          MaterialPageRoute(
+                            builder: (_) => const AdminServicosPage(),
+                          ),
+                        );
+                      },
+                    ),
+                    const SizedBox(width: 4),
+                  ],
+
+                  // Botão Alternador de Tema (Claro / Escuro)
+                  ValueListenableBuilder<ThemeMode>(
+                    valueListenable: themeNotifier,
+                    builder: (context, mode, _) {
+                      final isDark = mode == ThemeMode.dark;
+                      return Container(
+                        margin: const EdgeInsets.only(right: 8),
+                        decoration: BoxDecoration(
+                          color: isDark ? colCard : const Color(0xFFE2E8F0),
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(color: colBorderSubtle),
+                        ),
+                        child: IconButton(
+                          onPressed: () {
+                            themeNotifier.value = isDark
+                                ? ThemeMode.light
+                                : ThemeMode.dark;
+                          },
+                          icon: Icon(
+                            isDark
+                                ? Icons.light_mode_rounded
+                                : Icons.dark_mode_rounded,
+                            color: isDark
+                                ? const Color(0xFFFBBF24)
+                                : const Color(0xFF4F46E5),
+                            size: 18,
+                          ),
+                          tooltip: isDark
+                              ? 'Mudar para Modo Claro'
+                              : 'Mudar para Modo Escuro',
+                          constraints: const BoxConstraints(
+                            minWidth: 34,
+                            minHeight: 34,
+                          ),
+                          padding: EdgeInsets.zero,
+                        ),
+                      );
+                    },
+                  ),
+
+                  // Botão de Localização do Despachante
+                  Container(
+                    margin: const EdgeInsets.only(right: 8),
+                    child: Tooltip(
+                      message: 'Praça Doutor José Brsaz, n° 55, Morro Chic, fica em frente a Rodoviaria do lado do Novo Hotel',
+                      child: OutlinedButton.icon(
+                        onPressed: () async {
+                          final query = Uri.encodeComponent('Praça Doutor José Brsaz, 55, Morro Chic, Itajubá - MG');
+                          final uri = Uri.parse('https://www.google.com/maps/search/?api=1&query=$query');
+                          try {
+                            await launchUrl(uri, mode: LaunchMode.externalApplication);
+                          } catch (_) {
+                            try {
+                              await launchUrl(uri, mode: LaunchMode.platformDefault);
+                            } catch (_) {}
+                          }
+                        },
+                        icon: const Icon(Icons.map_rounded, size: 16, color: colAmber),
+                        label: const Text(
+                          'Praça Dr. José Brsaz, n° 55, Morro Chic (Frente à Rodoviária)',
+                          style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold),
+                        ),
+                        style: OutlinedButton.styleFrom(
+                          backgroundColor: _isDark ? colCard : const Color(0xFFF1F5F9),
+                          foregroundColor: colTextTitle,
+                          side: BorderSide(color: colBorderSubtle),
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              );
+
+              final userProfileWidget = InkWell(
+                onTap: () {
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => const PerfilUsuarioPage(),
+                    ),
+                  ).then((_) {
+                    if (mounted) setState(() {});
+                    _loadActiveOrder();
+                    _checkStaffStatus();
+                  });
+                },
+                borderRadius: BorderRadius.circular(20),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Container(
+                      width: 36,
+                      height: 36,
+                      decoration: const BoxDecoration(
+                        shape: BoxShape.circle,
+                        gradient: LinearGradient(
+                          colors: [colBluePrimary, colEmerald],
+                          begin: Alignment.bottomLeft,
+                          end: Alignment.topRight,
+                        ),
+                      ),
+                      child: Center(
+                        child: Text(
+                          initials,
+                          style: const TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.bold,
+                            color: Colors.white,
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Flexible(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            userName,
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.bold,
+                              color: colTextTitle,
+                            ),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          Text(
+                            isLoggedIn ? 'Belo Horizonte • MG' : 'Entrar',
+                            style: TextStyle(
+                              fontSize: 10,
+                              color: isLoggedIn ? colTextMuted : colBlueLight,
+                            ),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              );
+
+              final logoAndTitle = Row(
+                children: [
+                  Container(
+                    width: 38,
+                    height: 38,
+                    decoration: BoxDecoration(
+                      color: colBluePrimary,
+                      borderRadius: BorderRadius.circular(12),
+                      boxShadow: [
+                        BoxShadow(
+                          color: colBluePrimary.withValues(alpha: 0.35),
+                          blurRadius: 10,
+                          offset: const Offset(0, 3),
+                        ),
+                      ],
+                    ),
+                    child: const Icon(
+                      Icons.directions_car_rounded,
+                      color: Colors.white,
+                      size: 18,
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Row(
+                          children: [
+                            Flexible(
+                              child: Text(
+                                'AutoDespachante MG',
+                                style: TextStyle(
+                                  fontSize: 14,
+                                  fontWeight: FontWeight.bold,
+                                  color: colTextTitle,
+                                  letterSpacing: -0.3,
+                                ),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                            const SizedBox(width: 6),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 5,
+                                vertical: 1,
+                              ),
+                              decoration: BoxDecoration(
+                                color: colSurface,
+                                borderRadius: BorderRadius.circular(6),
+                                border: Border.all(color: colBorderSubtle),
+                              ),
+                              child: const Text(
+                                'Portal',
+                                style: TextStyle(
+                                  fontSize: 9,
+                                  fontWeight: FontWeight.w500,
+                                  color: Color(0xFFCBD5E1),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 1),
+                        Text(
+                          'Atendimento digital DETRAN-MG',
+                          style: TextStyle(fontSize: 10, color: colTextMuted),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              );
+
+              if (isWide) {
+                return Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Expanded(child: logoAndTitle),
+                    const SizedBox(width: 12),
+                    actionsWidget,
+                    const SizedBox(width: 12),
+                    Container(height: 24, width: 1, color: colBorderSubtle),
+                    const SizedBox(width: 12),
+                    userProfileWidget,
+                  ],
+                );
+              }
+
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Expanded(child: logoAndTitle),
+                      const SizedBox(width: 8),
+                      userProfileWidget,
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  Divider(color: colBorderSubtle, height: 1),
+                  const SizedBox(height: 10),
+                  SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: actionsWidget,
+                  ),
+                ],
+              );
+            },
+          ),
+        ),
+      ),
+    );
+  }
+
+  // ==================== SEÇÃO 1: RESUMO DO PROCESSO ATIVO ====================
+  Widget _buildActiveProcessSection() {
+    if (_isLoadingOrder) {
+      return Container(
+        height: 180,
+        alignment: Alignment.center,
+        child: const CircularProgressIndicator(color: colBluePrimary),
+      );
+    }
+
+    final order = _activeOrder;
+
+    // CASO 1: Nenhum processo ativo no momento
+    if (order == null) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Positioned(
-            right: -20,
-            bottom: -20,
-            child: Icon(
-              Icons.directions_car,
-              size: 180,
-              color: Colors.white.withValues(alpha: 0.1),
+          Row(
+            children: [
+              Container(
+                width: 8,
+                height: 8,
+                decoration: const BoxDecoration(
+                  color: colBlueLight,
+                  shape: BoxShape.circle,
+                ),
+              ),
+              const SizedBox(width: 8),
+              Text(
+                'SEU PROCESSO EM ANDAMENTO',
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.bold,
+                  letterSpacing: 0.8,
+                  color: colTextMuted,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(26),
+            decoration: BoxDecoration(
+              color: colCard,
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(color: colBorderSubtle),
+              boxShadow: const [
+                BoxShadow(
+                  color: Colors.black38,
+                  blurRadius: 18,
+                  offset: Offset(0, 6),
+                ),
+              ],
+            ),
+            child: Column(
+              children: [
+                Container(
+                  width: 52,
+                  height: 52,
+                  decoration: BoxDecoration(
+                    color: colSurface,
+                    borderRadius: BorderRadius.circular(16),
+                  ),
+                  child: const Icon(
+                    Icons.assignment_turned_in_outlined,
+                    size: 26,
+                    color: colBlueLight,
+                  ),
+                ),
+                const SizedBox(height: 14),
+                Text(
+                  'Nenhum processo ativo no momento',
+                  style: TextStyle(
+                    fontSize: 17,
+                    fontWeight: FontWeight.bold,
+                    color: colTextTitle,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  'Escolha um serviço no catálogo abaixo para enviar seus documentos e iniciar seu processo 100% digital.',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    fontSize: 13,
+                    color: colTextMuted,
+                    height: 1.4,
+                  ),
+                ),
+                const SizedBox(height: 18),
+                ElevatedButton.icon(
+                  onPressed: _abrirSeletorServicos,
+                  icon: const Icon(Icons.add_circle_outline, size: 16),
+                  label: const Text('Escolher Serviço'),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: colBluePrimary,
+                    foregroundColor: Colors.white,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 20,
+                      vertical: 12,
+                    ),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                  ),
+                ),
+              ],
             ),
           ),
-          Column(
+        ],
+      );
+    }
+
+    // CASO 2: Pedido Ativo Real Encontrado
+    final protocolText = order.protocolo.startsWith('OS-')
+        ? order.protocolo
+        : 'OS-${order.protocolo}';
+
+    String vehicleName = order.clienteNome;
+    String plate = 'Placa: A definir';
+    bool plateReady = false;
+
+    if (order.clienteNome.contains('(Placa:')) {
+      final parts = order.clienteNome.split('(Placa:');
+      vehicleName = parts[0].replaceAll('Veículo:', '').trim();
+      plate = 'Placa: ${parts[1].replaceAll(')', '').trim()}';
+      plateReady = true;
+    }
+
+    // Cálculo do progresso e etapa atual
+    int currentStepIndex = 1;
+    String currentStepName = 'Análise de Documentos';
+    if (order.etapas.isNotEmpty) {
+      for (int i = 0; i < order.etapas.length; i++) {
+        if (order.etapas[i].concluida || order.etapas[i].atual) {
+          currentStepIndex = i + 1;
+          currentStepName = order.etapas[i].titulo;
+        }
+      }
+    }
+
+    final totalSteps = order.etapas.isEmpty ? 6 : order.etapas.length;
+    final normalizedStatus = order.status.toLowerCase();
+    final isFinalized =
+        normalizedStatus.contains('concluído') ||
+        normalizedStatus.contains('concluido') ||
+        normalizedStatus.contains('finalizado');
+    final double percent = isFinalized
+        ? 1.0
+        : (currentStepIndex / totalSteps).clamp(0.16, 1.0);
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        // Linha superior com label e protocolo copiável
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            Expanded(
+              child: Row(
+                children: [
+                  Container(
+                    width: 8,
+                    height: 8,
+                    decoration: const BoxDecoration(
+                      color: colBlueLight,
+                      shape: BoxShape.circle,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'PROCESSO EM ANDAMENTO',
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.bold,
+                        letterSpacing: 0.6,
+                        color: colTextMuted,
+                      ),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 4),
+            InkWell(
+              onTap: () => _copyProtocol(protocolText),
+              borderRadius: BorderRadius.circular(6),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      'Prot: ',
+                      style: TextStyle(fontSize: 11, color: colTextMuted),
+                    ),
+                    ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 85),
+                      child: Text(
+                        protocolText,
+                        style: const TextStyle(
+                          fontSize: 11,
+                          fontFamily: 'monospace',
+                          color: Color(0xFFCBD5E1),
+                        ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    const SizedBox(width: 2),
+                    Icon(
+                      Icons.copy_rounded,
+                      size: 12,
+                      color: colTextMuted,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ),
+
+        const SizedBox(height: 12),
+
+        // Card do Processo mais compacto
+        Container(
+          width: double.infinity,
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            color: colCard,
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: colBorderSubtle),
+            boxShadow: const [
+              BoxShadow(
+                color: Colors.black45,
+                blurRadius: 14,
+                offset: Offset(0, 4),
+              ),
+            ],
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              // Linha Superior: Identificação + Barra de Progresso
+              LayoutBuilder(
+                builder: (context, constraints) {
+                  final isWide = constraints.maxWidth > 650;
+                  final infoPart = Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Wrap(
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        spacing: 8,
+                        runSpacing: 4,
+                        children: [
+                          Text(
+                            order.servicoTitulo.isNotEmpty
+                                ? order.servicoTitulo
+                                : '1º Emplacamento Carro (Pessoa Física)',
+                            style: TextStyle(
+                              fontSize: 14,
+                              fontWeight: FontWeight.bold,
+                              color: colTextTitle,
+                              letterSpacing: -0.3,
+                            ),
+                          ),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 2,
+                            ),
+                            decoration: BoxDecoration(
+                              color: plateReady
+                                  ? colEmerald.withValues(alpha: 0.15)
+                                  : colSurface,
+                              borderRadius: BorderRadius.circular(6),
+                              border: Border.all(
+                                color: plateReady
+                                    ? colEmerald.withValues(alpha: 0.3)
+                                    : colBorderSubtle,
+                              ),
+                            ),
+                            child: Text(
+                              plate,
+                              style: TextStyle(
+                                fontSize: 10,
+                                fontFamily: 'monospace',
+                                fontWeight: FontWeight.bold,
+                                color: plateReady
+                                    ? colEmerald
+                                    : const Color(0xFFCBD5E1),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 3),
+                      Text.rich(
+                        TextSpan(
+                          style: TextStyle(
+                            fontSize: 11,
+                            color: colTextMuted,
+                          ),
+                          children: [
+                            const TextSpan(text: 'Proprietário(a): '),
+                            TextSpan(
+                              text: vehicleName,
+                              style: const TextStyle(
+                                color: Color(0xFFE2E8F0),
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  );
+
+                  final progressPart = SizedBox(
+                    width: isWide ? 260 : double.infinity,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            Text(
+                              'Etapa $currentStepIndex de $totalSteps • ${(percent * 100).toInt()}%',
+                              style: TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.bold,
+                                color: colTextTitle,
+                              ),
+                            ),
+                            Flexible(
+                              child: Text(
+                                currentStepName,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w600,
+                                  color: colBlueLight,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 6),
+                        Container(
+                          height: 8,
+                          width: double.infinity,
+                          decoration: BoxDecoration(
+                            color: colBg,
+                            borderRadius: BorderRadius.circular(4),
+                            border: Border.all(color: colBorderSubtle),
+                          ),
+                          padding: const EdgeInsets.all(1),
+                          child: LayoutBuilder(
+                            builder: (context, barBox) {
+                              return Align(
+                                alignment: Alignment.centerLeft,
+                                child: Container(
+                                  width: barBox.maxWidth * percent,
+                                  decoration: BoxDecoration(
+                                    borderRadius: BorderRadius.circular(3),
+                                    gradient: const LinearGradient(
+                                      colors: [colBluePrimary, colEmerald],
+                                    ),
+                                  ),
+                                ),
+                              );
+                            },
+                          ),
+                        ),
+                      ],
+                    ),
+                  );
+
+                  if (isWide) {
+                    return Column(
+                      children: [
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          crossAxisAlignment: CrossAxisAlignment.center,
+                          children: [
+                            Expanded(child: infoPart),
+                            const SizedBox(width: 16),
+                            progressPart,
+                          ],
+                        ),
+                        const SizedBox(height: 12),
+                        Divider(
+                          color: colBorderSubtle,
+                          thickness: 1,
+                          height: 1,
+                        ),
+                      ],
+                    );
+                  }
+
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      infoPart,
+                      const SizedBox(height: 12),
+                      progressPart,
+                      const SizedBox(height: 12),
+                      Divider(
+                        color: colBorderSubtle,
+                        thickness: 1,
+                        height: 1,
+                      ),
+                    ],
+                  );
+                },
+              ),
+
+              const SizedBox(height: 12),
+
+              // Destaque Absoluto: Banner da Próxima Ação Real
+              _buildRealNextStepBanner(order),
+
+              if (kIsWeb) ...[
+                const SizedBox(height: 12),
+                SizedBox(
+                  width: double.infinity,
+                  child: OutlinedButton.icon(
+                    onPressed:
+                        _pushNotificationsEnabled ||
+                            _isEnablingPushNotifications
+                        ? null
+                        : _enablePushNotifications,
+                    icon: _isEnablingPushNotifications
+                        ? const SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : Icon(
+                            _pushNotificationsEnabled
+                                ? Icons.notifications_active_outlined
+                                : Icons.notifications_none_outlined,
+                          ),
+                    label: Text(
+                      _isEnablingPushNotifications
+                          ? 'Ativando notificações...'
+                          : 'Ativar notificações neste navegador',
+                    ),
+                  ),
+                ),
+              ],
+
+              const SizedBox(height: 16),
+
+              // Rodapé Discreto do Card Resumo
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Expanded(
+                    child: Row(
+                      children: [
+                        const Icon(
+                          Icons.info_outline,
+                          size: 14,
+                          color: colBlueLight,
+                        ),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: Text(
+                            order.vistoriaAgendada != null
+                                ? 'Vistoria: ${order.vistoriaAgendada}'
+                                : order.placaAgendada != null
+                                ? 'Instalação: ${order.placaAgendada}'
+                                : 'Status: ${order.status}',
+                            style: TextStyle(
+                              fontSize: 11,
+                              color: colTextMuted,
+                            ),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 4),
+                  InkWell(
+                    onTap: () => _abrirAcompanhamento(order),
+                    borderRadius: BorderRadius.circular(6),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 4,
+                        vertical: 2,
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: const [
+                          Text(
+                            'Acompanhar',
+                            style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.bold,
+                              color: colBlueLight,
+                            ),
+                          ),
+                          SizedBox(width: 4),
+                          Icon(
+                            Icons.arrow_forward_rounded,
+                            size: 13,
+                            color: colBlueLight,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  // Banner dinâmico inteligente baseado no estado real do pedido
+  Widget _buildRealNextStepBanner(OrderModel order) {
+    final statusLower = order.status.toLowerCase();
+    final isFinal =
+        statusLower.contains('concluído') ||
+        statusLower.contains('concluido') ||
+        statusLower.contains('finalizado');
+    final needsPayment = !order.pagamentoConfirmado;
+    final needsVistoria =
+        order.pagamentoConfirmado && order.vistoriaAgendada == null;
+    final detranApproved =
+        order.etapas.any(
+          (e) => e.titulo.toLowerCase().contains('detran') && e.concluida,
+        ) ||
+        ActiveOrderStorage.isDetranPlateApprovalRecorded(order);
+
+    final needsPlacas =
+        order.pagamentoConfirmado &&
+        order.vistoriaAgendada != null &&
+        order.placaAgendada == null &&
+        detranApproved &&
+        (order.servicoTitulo.toLowerCase().contains('emplacamento') ||
+            order.servicoTitulo.toLowerCase().contains('transferência') ||
+            order.servicoTitulo.toLowerCase().contains('transferencia'));
+
+    Color bannerBg;
+    Color bannerBorder;
+    Color iconBoxBg;
+    Color iconBoxBorder;
+    Color iconColor;
+    Color tagBg;
+    Color tagTextColor;
+    Color btnBg;
+    Color btnTextColor;
+    IconData iconData;
+    String tagText;
+    String timeText;
+    String titleText;
+    String descText;
+    String btnText;
+    VoidCallback onBtnTap;
+
+    if (isFinal) {
+      bannerBg = colEmerald.withValues(alpha: 0.10);
+      bannerBorder = colEmerald.withValues(alpha: 0.35);
+      iconBoxBg = colEmerald.withValues(alpha: 0.20);
+      iconBoxBorder = colEmerald.withValues(alpha: 0.30);
+      iconColor = colEmerald;
+      tagBg = colEmerald.withValues(alpha: 0.20);
+      tagTextColor = const Color(0xFF6EE7B7);
+      btnBg = colEmerald;
+      btnTextColor = const Color(0xFF020617);
+      iconData = Icons.check_circle_outline_rounded;
+      tagText = 'PROCESSO 100% CONCLUÍDO';
+      timeText = 'Documentos prontos';
+      titleText = 'CRLV Digital e Documentos disponíveis!';
+      descText = 'Seu processo foi finalizado com sucesso. Acesse para visualizar ou baixar seu documento digital.';
+      btnText = 'Acessar CRLV Digital';
+      onBtnTap = () => _abrirAcompanhamento(order);
+    } else if (needsPayment && !order.pagamentoPermitido) {
+      bannerBg = colBluePrimary.withValues(alpha: 0.10);
+      bannerBorder = colBluePrimary.withValues(alpha: 0.35);
+      iconBoxBg = colBluePrimary.withValues(alpha: 0.20);
+      iconBoxBorder = colBluePrimary.withValues(alpha: 0.30);
+      iconColor = colBlueLight;
+      tagBg = colBluePrimary.withValues(alpha: 0.20);
+      tagTextColor = const Color(0xFF93C5FD);
+      btnBg = colBluePrimary;
+      btnTextColor = Colors.white;
+      iconData = Icons.hourglass_top_rounded;
+      tagText = 'ETAPA 2 • ANÁLISE DOS DOCUMENTOS';
+      timeText = 'Aguardando liberação do pagamento';
+      titleText = 'Seus documentos estão em análise';
+      descText = 'O pagamento ficará disponível assim que o despachante concluir a análise dos documentos.';
+      btnText = 'Acompanhar processo';
+      onBtnTap = () => _abrirAcompanhamento(order);
+    } else if (needsPayment) {
+      bannerBg = colBluePrimary.withValues(alpha: 0.10);
+      bannerBorder = colBluePrimary.withValues(alpha: 0.35);
+      iconBoxBg = colBluePrimary.withValues(alpha: 0.20);
+      iconBoxBorder = colBluePrimary.withValues(alpha: 0.30);
+      iconColor = colBlueLight;
+      tagBg = colBluePrimary.withValues(alpha: 0.20);
+      tagTextColor = const Color(0xFF93C5FD);
+      btnBg = colBluePrimary;
+      btnTextColor = Colors.white;
+      iconData = Icons.qr_code_2_rounded;
+      tagText = 'AGUARDANDO PAGAMENTO • PRÓXIMO PASSO';
+      timeText = 'Compensação imediata via PIX';
+      titleText = 'Realize o pagamento das taxas do DETRAN-MG';
+      descText =
+          'Efetue o pagamento de R\$ ${order.valor.toStringAsFixed(2)} via PIX ou Cartão de Crédito para liberarmos a próxima etapa.';
+      btnText = 'Pagar Taxas (PIX / Cartão)';
+      onBtnTap = () => _abrirPagamento(order);
+    } else if (needsVistoria) {
+      bannerBg = colAmber.withValues(alpha: 0.10);
+      bannerBorder = colAmber.withValues(alpha: 0.35);
+      iconBoxBg = colAmber.withValues(alpha: 0.20);
+      iconBoxBorder = colAmber.withValues(alpha: 0.30);
+      iconColor = const Color(0xFFFBBF24);
+      tagBg = colAmber.withValues(alpha: 0.20);
+      tagTextColor = const Color(0xFFFCD34D);
+      btnBg = colAmber;
+      btnTextColor = const Color(0xFF020617);
+      iconData = Icons.calendar_month_rounded;
+      tagText = 'PRÓXIMO PASSO • VISTORIA OBRIGATÓRIA';
+      timeText = 'Atendimento em 20 minutos';
+      titleText = 'Agende a Vistoria ECV em uma unidade credenciada';
+      descText = 'Pagamento confirmado! Escolha o melhor dia e horário para realizar a vistoria eletrônica do veículo.';
+      btnText = 'Agendar Vistoria ECV';
+      onBtnTap = () => _abrirAgendamentoVistoria(order);
+    } else if (needsPlacas) {
+      bannerBg = colAmber.withValues(alpha: 0.10);
+      bannerBorder = colAmber.withValues(alpha: 0.35);
+      iconBoxBg = colAmber.withValues(alpha: 0.20);
+      iconBoxBorder = colAmber.withValues(alpha: 0.30);
+      iconColor = const Color(0xFFFBBF24);
+      tagBg = colAmber.withValues(alpha: 0.20);
+      tagTextColor = const Color(0xFFFCD34D);
+      btnBg = colAmber;
+      btnTextColor = const Color(0xFF020617);
+      iconData = Icons.directions_car_filled_rounded;
+      tagText = 'APROVADO PELO DETRAN • PRÓXIMO PASSO';
+      timeText = 'Instalação obrigatória';
+      titleText = 'Placa gerada! Agende a instalação';
+      descText = 'Seu veículo já foi autorizado pelo DETRAN-MG. Agende a fixação das placas Mercosul.';
+      btnText = 'Agendar Instalação de Placas';
+      onBtnTap = () => _abrirAgendamentoPlacas(order);
+    } else {
+      bannerBg = colBluePrimary.withValues(alpha: 0.10);
+      bannerBorder = colBluePrimary.withValues(alpha: 0.35);
+      iconBoxBg = colBluePrimary.withValues(alpha: 0.20);
+      iconBoxBorder = colBluePrimary.withValues(alpha: 0.30);
+      iconColor = colBlueLight;
+      tagBg = colBluePrimary.withValues(alpha: 0.20);
+      tagTextColor = const Color(0xFF93C5FD);
+      btnBg = colBluePrimary;
+      btnTextColor = Colors.white;
+      iconData = Icons.verified_user_outlined;
+      tagText = 'EM ANÁLISE • DETRAN-MG';
+      timeText = 'Previsão: 1 a 2 dias úteis';
+      titleText = 'Processo em andamento no DETRAN-MG';
+      descText = 'Nossa equipe está protocolando e acompanhando todas as etapas do seu processo junto ao órgão estadual.';
+      btnText = 'Ver Detalhes do Processo';
+      onBtnTap = () => _abrirAcompanhamento(order);
+    }
+
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: bannerBg,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: bannerBorder),
+      ),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final isWide = constraints.maxWidth > 700;
+
+          final content = Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 10,
-                  vertical: 4,
-                ),
+                width: 34,
+                height: 34,
                 decoration: BoxDecoration(
-                  color: const Color(0xFF2563EB).withValues(alpha: 0.2),
-                  borderRadius: BorderRadius.circular(20),
-                  border: Border.all(
-                    color: const Color(0xFF2563EB).withValues(alpha: 0.4),
-                  ),
+                  color: iconBoxBg,
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: iconBoxBorder),
                 ),
-                child: const Text(
-                  'DETRAN-MG • Atendimento digital',
+                child: Icon(iconData, color: iconColor, size: 18),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 6,
+                            vertical: 2,
+                          ),
+                          decoration: BoxDecoration(
+                            color: tagBg,
+                            borderRadius: BorderRadius.circular(4),
+                          ),
+                          child: Text(
+                            tagText,
+                            style: TextStyle(
+                              fontSize: 9,
+                              fontWeight: FontWeight.bold,
+                              letterSpacing: 0.5,
+                              color: tagTextColor,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: Text(
+                            timeText,
+                            style: TextStyle(
+                              fontSize: 11,
+                              color: colTextMuted,
+                            ),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      titleText,
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.bold,
+                        color: colTextTitle,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      descText,
+                      style: const TextStyle(
+                        fontSize: 11,
+                        color: Color(0xFFCBD5E1),
+                        height: 1.3,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          );
+
+          final button = ElevatedButton(
+            onPressed: onBtnTap,
+            style: ElevatedButton.styleFrom(
+              backgroundColor: btnBg,
+              foregroundColor: btnTextColor,
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(12),
+              ),
+              elevation: 4,
+            ),
+            child: Text(
+              btnText,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+            ),
+          );
+
+          if (isWide) {
+            return Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Expanded(child: content),
+                const SizedBox(width: 20),
+                button,
+              ],
+            );
+          }
+
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              content,
+              const SizedBox(height: 14),
+              SizedBox(width: double.infinity, child: button),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  // ==================== SERVIÇOS DISPONÍVEIS ====================
+  Widget _buildServicesCatalogSection() {
+    final filtered = _currentCategory == 'all'
+        ? _servicesCatalog
+        : _servicesCatalog
+              .where((s) => s.category == _currentCategory)
+              .toList();
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        // Cabeçalho da seção, filtros e atalho para escolher um serviço
+        LayoutBuilder(
+          builder: (context, constraints) {
+            final isWide = constraints.maxWidth > 700;
+
+            final headerText = Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Serviços Principais',
                   style: TextStyle(
-                    fontSize: 11,
-                    fontWeight: FontWeight.w600,
-                    color: Color(0xFF93C5FD),
+                    fontSize: 22,
+                    fontWeight: FontWeight.bold,
+                    color: colTextTitle,
+                    letterSpacing: -0.4,
                   ),
                 ),
+                const SizedBox(height: 4),
+                Text(
+                  'Escolha o serviço ideal e comece seu atendimento digital.',
+                  style: TextStyle(fontSize: 13, color: colTextMuted),
+                ),
+              ],
+            );
+
+            final filterPills = SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: _categories.map((cat) {
+                  final isSel = _currentCategory == cat['id'];
+                  return Padding(
+                    padding: const EdgeInsets.only(right: 6),
+                    child: InkWell(
+                      onTap: () {
+                        setState(() => _currentCategory = cat['id']!);
+                      },
+                      borderRadius: BorderRadius.circular(8),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 7,
+                        ),
+                        decoration: BoxDecoration(
+                          color: isSel ? colBluePrimary : colCard,
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(
+                            color: isSel ? colBluePrimary : colBorderSubtle,
+                          ),
+                        ),
+                        child: Text(
+                          cat['label']!,
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                            color: isSel ? Colors.white : colTextMuted,
+                          ),
+                        ),
+                      ),
+                    ),
+                  );
+                }).toList(),
+              ),
+            );
+
+            final chooseServiceButton = ElevatedButton.icon(
+              onPressed: _abrirSeletorServicos,
+              icon: const Icon(Icons.add_circle_outline, size: 16),
+              label: const Text('Escolher Serviço'),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: colBluePrimary,
+                foregroundColor: Colors.white,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 14,
+                  vertical: 10,
+                ),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                textStyle: const TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+            );
+
+            if (isWide) {
+              return Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  Expanded(child: headerText),
+                  const SizedBox(width: 16),
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      filterPills,
+                      const SizedBox(width: 8),
+                      chooseServiceButton,
+                    ],
+                  ),
+                ],
+              );
+            }
+
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                headerText,
+                const SizedBox(height: 14),
+                Row(
+                  children: [
+                    Expanded(child: filterPills),
+                    const SizedBox(width: 8),
+                    chooseServiceButton,
+                  ],
+                ),
+              ],
+            );
+          },
+        ),
+
+        const SizedBox(height: 20),
+
+        // Grid de Serviços (1 coluna mobile, 2 tablet, 3 desktop)
+        LayoutBuilder(
+          builder: (context, constraints) {
+            final width = constraints.maxWidth;
+            int crossAxisCount = 3;
+            if (width < 550) {
+              crossAxisCount = 1;
+            } else if (width < 950) {
+              crossAxisCount = 2;
+            }
+
+            return GridView.builder(
+              shrinkWrap: true,
+              physics: const NeverScrollableScrollPhysics(),
+              itemCount: filtered.length,
+              gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                crossAxisCount: crossAxisCount,
+                crossAxisSpacing: 14,
+                mainAxisSpacing: 14,
+                mainAxisExtent: 250,
+              ),
+              itemBuilder: (context, index) {
+                final srv = filtered[index];
+                return _buildServiceCard(srv);
+              },
+            );
+          },
+        ),
+      ],
+    );
+  }
+
+  Widget _buildServiceCard(_CatalogServiceItem srv) {
+    return Container(
+      padding: const EdgeInsets.all(18),
+      decoration: BoxDecoration(
+        color: colCard,
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: colBorderSubtle),
+        boxShadow: const [
+          BoxShadow(
+            color: Colors.black45,
+            blurRadius: 16,
+            offset: Offset(0, 6),
+          ),
+        ],
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: [
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Container(
+                    width: 38,
+                    height: 38,
+                    decoration: BoxDecoration(
+                      color: colBluePrimary.withValues(alpha: 0.15),
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Icon(srv.icon, color: colBlueLight, size: 20),
+                  ),
+                  const SizedBox(width: 8),
+                  Flexible(
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 3,
+                      ),
+                      decoration: BoxDecoration(
+                        color: colBg,
+                        borderRadius: BorderRadius.circular(20),
+                        border: Border.all(color: colBorderSubtle),
+                      ),
+                      child: Text(
+                        srv.categoryLabel,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 10,
+                          fontWeight: FontWeight.w500,
+                          color: colTextMuted,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
               ),
               const SizedBox(height: 12),
-              const Text(
-                'Resolva a documentação do seu veículo sem sair de casa',
+              Text(
+                srv.title,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
                 style: TextStyle(
-                  fontSize: 22,
-                  fontWeight: FontWeight.w800,
-                  color: Colors.white,
-                  height: 1.2,
+                  fontSize: 14,
+                  fontWeight: FontWeight.bold,
+                  color: colTextTitle,
                 ),
               ),
-              const SizedBox(height: 8),
-              const Text(
-                'Acompanhe transferências, solicite licenciamento ou emissão de 2ª via da CNH em Minas Gerais.',
-                style: TextStyle(fontSize: 13, color: Color(0xFFCBD5E1)),
+              const SizedBox(height: 4),
+              Text(
+                srv.desc,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 12,
+                  color: colTextMuted,
+                  height: 1.35,
+                ),
               ),
-              const SizedBox(height: 18),
-              Wrap(
-                spacing: 12,
-                runSpacing: 10,
+            ],
+          ),
+          Column(
+            children: [
+              Divider(color: colBorderSubtle, thickness: 1, height: 1),
+              const SizedBox(height: 12),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
+                  Flexible(
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Icon(
+                          Icons.access_time_rounded,
+                          size: 13,
+                          color: colEmerald,
+                        ),
+                        const SizedBox(width: 4),
+                        Flexible(
+                          child: Text(
+                            srv.eta,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color: Color(0xFFCBD5E1),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 8),
                   ElevatedButton.icon(
-                    onPressed: _selecionarServicoModal,
-                    icon: const Icon(Icons.add, size: 18),
-                    label: const Text('Novo Serviço'),
+                    onPressed: () => _solicitarServico(srv),
+                    icon: const Icon(Icons.arrow_forward_rounded, size: 12),
+                    label: const Text('Solicitar'),
                     style: ElevatedButton.styleFrom(
-                      backgroundColor: const Color(0xFF2563EB),
+                      backgroundColor: colBluePrimary,
                       foregroundColor: Colors.white,
                       padding: const EdgeInsets.symmetric(
-                        horizontal: 18,
-                        vertical: 12,
+                        horizontal: 14,
+                        vertical: 8,
                       ),
                       shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(12),
+                        borderRadius: BorderRadius.circular(10),
                       ),
+                      textStyle: const TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.bold,
+                      ),
+                      elevation: 2,
                     ),
                   ),
                 ],
@@ -406,758 +2043,4 @@ class _TelaPortalClienteState extends State<TelaPortalCliente>
       ),
     );
   }
-
-  Widget _buildActiveProcessesSection() {
-    final order = _activeOrder;
-    if (order == null) {
-      return Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          const Row(
-            children: [
-              Icon(Icons.checklist, color: Color(0xFF38BDF8), size: 24),
-              SizedBox(width: 8),
-              Text(
-                'Meus Processos Ativos',
-                style: TextStyle(
-                  fontSize: 20,
-                  fontWeight: FontWeight.bold,
-                  color: Colors.white,
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 14),
-          Container(
-            width: double.infinity,
-            padding: const EdgeInsets.all(24),
-            decoration: BoxDecoration(
-              color: const Color(0xFF0F172A),
-              borderRadius: BorderRadius.circular(20),
-              border: Border.all(color: const Color(0xFF1E293B)),
-            ),
-            child: const Column(
-              children: [
-                Icon(Icons.inbox_outlined, size: 48, color: Color(0xFF64748B)),
-                SizedBox(height: 12),
-                Text(
-                  'Nenhum processo ativo no momento',
-                  style: TextStyle(
-                    fontSize: 16,
-                    fontWeight: FontWeight.bold,
-                    color: Colors.white,
-                  ),
-                ),
-                SizedBox(height: 6),
-                Text(
-                  'Escolha um serviço no catálogo acima e inicie sua solicitação para acompanhá-la em tempo real.',
-                  textAlign: TextAlign.center,
-                  style: TextStyle(fontSize: 13, color: Color(0xFF94A3B8)),
-                ),
-              ],
-            ),
-          ),
-        ],
-      );
-    }
-    String vehicleName = order.clienteNome;
-    String plate = '';
-    if (order.clienteNome.contains('(Placa:')) {
-      final parts = order.clienteNome.split('(Placa:');
-      vehicleName = parts[0].replaceAll('Veículo:', '').trim();
-      plate = parts[1].replaceAll(')', '').trim();
-    }
-
-    final vistoriaReprovada = order.status.toLowerCase().contains(
-      'vistoria reprovada',
-    );
-    final normalizedStatus = order.status.toLowerCase();
-    final isFinalized =
-        normalizedStatus.contains('concluído') ||
-        normalizedStatus.contains('concluido') ||
-        normalizedStatus.contains('finalizado');
-    int currentStepIndex = 0;
-    if (order.etapas.isNotEmpty) {
-      for (int i = 0; i < order.etapas.length; i++) {
-        if (order.etapas[i].concluida || order.etapas[i].atual) {
-          currentStepIndex = i + 1;
-        }
-      }
-      if (currentStepIndex == 0) currentStepIndex = 1;
-    } else {
-      currentStepIndex = 1;
-    }
-
-    final totalSteps = order.etapas.isEmpty ? 7 : order.etapas.length;
-    final progress = isFinalized
-        ? 1.0
-        : (currentStepIndex / totalSteps).clamp(0.1, 1.0).toDouble();
-    final steps = order.etapas.isNotEmpty
-        ? order.etapas.map((step) {
-            final title = step.titulo.toLowerCase();
-            final label = title.contains('instalação de placas')
-                ? 'Placas'
-                : title.contains('detran')
-                ? 'DETRAN'
-                : title.contains('crlv')
-                ? 'CRLV'
-                : step.titulo;
-            return _StepInfo(
-              label: label,
-              isDone: step.concluida,
-              isActive: step.atual,
-            );
-          }).toList()
-        : const [
-            _StepInfo(label: 'Solicitado', isDone: true, isActive: false),
-            _StepInfo(label: 'Pagamento', isDone: false, isActive: true),
-            _StepInfo(label: 'Vistoria', isDone: false, isActive: false),
-            _StepInfo(label: 'Placas', isDone: false, isActive: false),
-            _StepInfo(label: 'DETRAN', isDone: false, isActive: false),
-            _StepInfo(label: 'CRLV', isDone: false, isActive: false),
-            _StepInfo(label: 'Concluído', isDone: false, isActive: false),
-          ];
-
-    final previsao = vistoriaReprovada
-        ? 'Reagendamento pendente'
-        : order.vistoriaAgendada ?? 'Aguardando agendamento';
-    final plateStage = order.etapas.where(
-      (stage) => stage.titulo.toLowerCase().contains('placas'),
-    );
-    final plateStep = plateStage.isEmpty ? null : plateStage.first;
-    final firstRegistration = order.servicoTitulo.toLowerCase().contains(
-      'emplacamento',
-    );
-    final plateStatus =
-        plateStep?.descricao.toLowerCase().contains('dispensada') == true
-        ? 'Sem troca de placas'
-        : plateStep?.concluida == true
-        ? 'Placas instaladas'
-        : firstRegistration
-        ? 'Instalação de placas obrigatória'
-        : plateStep?.descricao.toLowerCase().contains('necessária') == true
-        ? 'Troca de placa pendente'
-        : 'Troca de placa: definir após vistoria';
-    final plateColor = plateStep?.concluida == true
-        ? const Color(0xFF10B981)
-        : const Color(0xFFF59E0B);
-    final osText = order.protocolo.startsWith('OS-')
-        ? order.protocolo
-        : 'OS-${order.protocolo}';
-    final pagamentoStatus = order.pagamentoConfirmado
-        ? 'Pagamento confirmado'
-        : order.pagamentoPermitido
-        ? 'Pagamento em aberto'
-        : 'Pagamento pendente';
-    final pagamentoColor = order.pagamentoConfirmado
-        ? const Color(0xFF10B981)
-        : const Color(0xFFF59E0B);
-    final statusColor = vistoriaReprovada
-        ? const Color(0xFFEF4444)
-        : order.status.toLowerCase().contains('finalizado') ||
-              (order.documentosEmitidos != null &&
-                  order.documentosEmitidos!.isNotEmpty)
-        ? const Color(0xFF34D399)
-        : order.pagamentoConfirmado
-        ? const Color(0xFF60A5FA)
-        : const Color(0xFFFBBF24);
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        const Row(
-          children: [
-            Icon(Icons.checklist, color: Color(0xFF38BDF8), size: 24),
-            SizedBox(width: 8),
-            Text(
-              'Meus Processos Ativos',
-              style: TextStyle(
-                fontSize: 20,
-                fontWeight: FontWeight.bold,
-                color: Colors.white,
-              ),
-            ),
-          ],
-        ),
-        const SizedBox(height: 14),
-        InkWell(
-          onTap: () {
-            Navigator.push(
-              context,
-              MaterialPageRoute(
-                builder: (_) => TelaAcompanhamentoProcesso(pedido: order),
-              ),
-            ).then((_) => _loadActiveOrder());
-          },
-          borderRadius: BorderRadius.circular(20),
-          child: _processCard(
-            title: order.servicoTitulo.isNotEmpty
-                ? order.servicoTitulo
-                : 'Transferência de Propriedade',
-            statusBadge: order.status,
-            vistoriaReprovada: vistoriaReprovada,
-            paymentBadge: pagamentoStatus,
-            paymentColor: pagamentoColor,
-            plateStatus: plateStatus,
-            plateColor: plateColor,
-            statusColor: statusColor,
-            osProtocol: osText,
-            vehicleName: vehicleName,
-            plate: plate,
-            progress: progress,
-            steps: steps,
-            previsao: previsao,
-            onDetails: () {
-              Navigator.push(
-                context,
-                MaterialPageRoute(
-                  builder: (_) => TelaAcompanhamentoProcesso(pedido: order),
-                ),
-              ).then((_) => _loadActiveOrder());
-            },
-          ),
-        ),
-      ],
-    );
-  }
-
-  Widget _processCard({
-    required String title,
-    required String statusBadge,
-    required bool vistoriaReprovada,
-    required String paymentBadge,
-    required Color paymentColor,
-    required String plateStatus,
-    required Color plateColor,
-    required Color statusColor,
-    required String osProtocol,
-    required String vehicleName,
-    required String plate,
-    required double progress,
-    required List<_StepInfo> steps,
-    required String previsao,
-    VoidCallback? onDetails,
-  }) {
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.all(20),
-      decoration: BoxDecoration(
-        color: const Color(0xFF0A1124),
-        borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: const Color(0xFF1E293B), width: 1.2),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: 0.35),
-            blurRadius: 18,
-            offset: const Offset(0, 6),
-          ),
-        ],
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Expanded(
-                child: Wrap(
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  spacing: 10,
-                  runSpacing: 6,
-                  children: [
-                    Text(
-                      title,
-                      style: const TextStyle(
-                        fontSize: 18,
-                        fontWeight: FontWeight.bold,
-                        color: Colors.white,
-                      ),
-                    ),
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 4,
-                      ),
-                      decoration: BoxDecoration(
-                        color: statusColor.withValues(alpha: 0.15),
-                        borderRadius: BorderRadius.circular(8),
-                        border: Border.all(
-                          color: statusColor.withValues(alpha: 0.5),
-                        ),
-                      ),
-                      child: Text(
-                        statusBadge,
-                        style: TextStyle(
-                          fontSize: 11,
-                          fontWeight: FontWeight.w700,
-                          color: statusColor,
-                          letterSpacing: 0.2,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(width: 8),
-              Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 10,
-                  vertical: 4,
-                ),
-                decoration: BoxDecoration(
-                  color: const Color(0xFF1E293B).withValues(alpha: 0.8),
-                  borderRadius: BorderRadius.circular(6),
-                ),
-                child: Text(
-                  osProtocol,
-                  style: const TextStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.bold,
-                    color: Color(0xFF64748B),
-                  ),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 6),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              _statusPill(
-                label: paymentBadge,
-                color: paymentColor,
-                icon: Icons.payments_rounded,
-              ),
-              _statusPill(
-                label: vistoriaReprovada
-                    ? 'Vistoria reprovada'
-                    : previsao.isNotEmpty
-                    ? 'Vistoria: $previsao'
-                    : 'Vistoria: agendar',
-                color: vistoriaReprovada
-                    ? const Color(0xFFEF4444)
-                    : const Color(0xFF38BDF8),
-                icon: vistoriaReprovada
-                    ? Icons.report_gmailerrorred_rounded
-                    : Icons.event_available_rounded,
-              ),
-              _statusPill(
-                label: plateStatus,
-                color: plateColor,
-                icon: Icons.directions_car_filled_rounded,
-              ),
-            ],
-          ),
-          const SizedBox(height: 10),
-          Text.rich(
-            TextSpan(
-              style: const TextStyle(fontSize: 13),
-              children: [
-                const TextSpan(
-                  text: 'Veículo: ',
-                  style: TextStyle(color: Color(0xFF94A3B8)),
-                ),
-                TextSpan(
-                  text: vehicleName,
-                  style: const TextStyle(
-                    color: Colors.white,
-                    fontWeight: FontWeight.bold,
-                  ),
-                ),
-                const TextSpan(
-                  text: ' (Placa: ',
-                  style: TextStyle(color: Color(0xFF94A3B8)),
-                ),
-                TextSpan(
-                  text: plate,
-                  style: const TextStyle(
-                    color: Colors.white,
-                    fontWeight: FontWeight.bold,
-                  ),
-                ),
-                const TextSpan(
-                  text: ')',
-                  style: TextStyle(color: Color(0xFF94A3B8)),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 18),
-          const Divider(color: Color(0xFF1E293B), height: 1, thickness: 1),
-          const SizedBox(height: 18),
-          LayoutBuilder(
-            builder: (context, constraints) {
-              return Container(
-                height: 6,
-                width: double.infinity,
-                decoration: BoxDecoration(
-                  color: const Color(0xFF1E293B),
-                  borderRadius: BorderRadius.circular(3),
-                ),
-                child: Align(
-                  alignment: Alignment.centerLeft,
-                  child: Container(
-                    height: 6,
-                    width: constraints.maxWidth * progress.clamp(0.0, 1.0),
-                    decoration: BoxDecoration(
-                      gradient: const LinearGradient(
-                        colors: [
-                          Color(0xFF2563EB),
-                          Color(0xFF06B6D4),
-                          Color(0xFF10B981),
-                        ],
-                      ),
-                      borderRadius: BorderRadius.circular(3),
-                    ),
-                  ),
-                ),
-              );
-            },
-          ),
-          const SizedBox(height: 20),
-          SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            child: Row(children: steps.map((s) => _buildStepItem(s)).toList()),
-          ),
-          const SizedBox(height: 24),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-            decoration: BoxDecoration(
-              color: const Color(0xFF050B14),
-              borderRadius: BorderRadius.circular(12),
-              border: Border.all(
-                color: const Color(0xFF1E293B).withValues(alpha: 0.8),
-              ),
-            ),
-            child: Row(
-              children: [
-                const Icon(
-                  Icons.access_time_filled,
-                  color: Color(0xFFF59E0B),
-                  size: 16,
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text.rich(
-                    TextSpan(
-                      style: const TextStyle(fontSize: 13),
-                      children: [
-                        const TextSpan(
-                          text: 'Previsão de Conclusão: ',
-                          style: TextStyle(
-                            color: Color(0xFFCBD5E1),
-                            fontWeight: FontWeight.w500,
-                          ),
-                        ),
-                        TextSpan(
-                          text: previsao,
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontWeight: FontWeight.bold,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-                const Spacer(),
-                InkWell(
-                  onTap: onDetails,
-                  borderRadius: BorderRadius.circular(6),
-                  child: const Padding(
-                    padding: EdgeInsets.symmetric(horizontal: 4, vertical: 2),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Text(
-                          'Detalhes',
-                          style: TextStyle(
-                            color: Color(0xFF38BDF8),
-                            fontSize: 13,
-                            fontWeight: FontWeight.bold,
-                          ),
-                        ),
-                        SizedBox(width: 3),
-                        Icon(
-                          Icons.chevron_right,
-                          color: Color(0xFF38BDF8),
-                          size: 16,
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _statusPill({
-    required String label,
-    required Color color,
-    required IconData icon,
-  }) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-      decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.15),
-        borderRadius: BorderRadius.circular(999),
-        border: Border.all(color: color.withValues(alpha: 0.45)),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(icon, size: 13, color: color),
-          const SizedBox(width: 6),
-          Text(
-            label,
-            style: TextStyle(
-              color: color,
-              fontSize: 11,
-              fontWeight: FontWeight.bold,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildStepItem(_StepInfo step) {
-    Widget iconWidget;
-    Color textColor;
-
-    if (step.isDone) {
-      iconWidget = Container(
-        width: 18,
-        height: 18,
-        decoration: const BoxDecoration(
-          color: Color(0xFF10B981),
-          shape: BoxShape.circle,
-        ),
-        child: const Icon(Icons.check, size: 12, color: Color(0xFF0A1124)),
-      );
-      textColor = const Color(0xFF10B981);
-    } else if (step.isActive) {
-      iconWidget = const _DotsSpinnerIcon(size: 18, color: Color(0xFF38BDF8));
-      textColor = const Color(0xFF38BDF8);
-    } else {
-      iconWidget = Container(
-        width: 18,
-        height: 18,
-        decoration: BoxDecoration(
-          shape: BoxShape.circle,
-          border: Border.all(color: const Color(0xFF475569), width: 1.8),
-        ),
-      );
-      textColor = const Color(0xFF64748B);
-    }
-
-    return SizedBox(
-      width: 82,
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.center,
-        children: [
-          iconWidget,
-          const SizedBox(height: 8),
-          Text(
-            step.label,
-            textAlign: TextAlign.center,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-              fontSize: 12,
-              fontWeight: step.isActive || step.isDone
-                  ? FontWeight.bold
-                  : FontWeight.w500,
-              color: textColor,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildFastActionsGrid() {
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final crossAxisCount = constraints.maxWidth > 600 ? 4 : 2;
-        final quickServices = _services.take(3).toList();
-        return GridView.count(
-          crossAxisCount: crossAxisCount,
-          shrinkWrap: true,
-          physics: const NeverScrollableScrollPhysics(),
-          crossAxisSpacing: 12,
-          mainAxisSpacing: 12,
-          childAspectRatio: 1.4,
-          children: [
-            for (var index = 0; index < quickServices.length; index++)
-              _fastActionCard(
-                icon: quickServices[index].icone,
-                iconBgColor: const Color(0xFF2563EB).withValues(alpha: 0.15),
-                iconColor: const Color(0xFF60A5FA),
-                title: quickServices[index].titulo,
-                subtitle:
-                    'Honorários: R\$ ${quickServices[index].valorHonorarios.toStringAsFixed(2).replaceAll(".", ",")}',
-                onTap: () => _abrirServicoUpload(quickServices[index]),
-              ),
-            _fastActionCard(
-              icon: Icons.add_circle_outline,
-              iconBgColor: const Color(0xFF10B981).withValues(alpha: 0.15),
-              iconColor: const Color(0xFF34D399),
-              title: 'Novo Serviço',
-              subtitle: 'Escolher Opção',
-              onTap: _selecionarServicoModal,
-            ),
-          ],
-        );
-      },
-    );
-  }
-
-  Widget _fastActionCard({
-    required IconData icon,
-    required Color iconBgColor,
-    required Color iconColor,
-    required String title,
-    required String subtitle,
-    required VoidCallback onTap,
-  }) {
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(16),
-      child: Container(
-        padding: const EdgeInsets.all(14),
-        decoration: BoxDecoration(
-          color: const Color(0xFF0F172A),
-          borderRadius: BorderRadius.circular(16),
-          border: Border.all(color: const Color(0xFF1E293B)),
-        ),
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Container(
-              width: 44,
-              height: 44,
-              decoration: BoxDecoration(
-                color: iconBgColor,
-                shape: BoxShape.circle,
-              ),
-              child: Icon(icon, color: iconColor, size: 22),
-            ),
-            const SizedBox(height: 8),
-            Text(
-              title,
-              textAlign: TextAlign.center,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(
-                fontSize: 12,
-                fontWeight: FontWeight.bold,
-                color: Colors.white,
-              ),
-            ),
-            const SizedBox(height: 2),
-            Text(
-              subtitle,
-              textAlign: TextAlign.center,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(fontSize: 10, color: Color(0xFF64748B)),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _StepInfo {
-  final String label;
-  final bool isDone;
-  final bool isActive;
-
-  const _StepInfo({
-    required this.label,
-    required this.isDone,
-    required this.isActive,
-  });
-}
-
-class _DotsSpinnerIcon extends StatefulWidget {
-  final double size;
-  final Color color;
-
-  const _DotsSpinnerIcon({
-    this.size = 18,
-    this.color = const Color(0xFF38BDF8),
-  });
-
-  @override
-  State<_DotsSpinnerIcon> createState() => _DotsSpinnerIconState();
-}
-
-class _DotsSpinnerIconState extends State<_DotsSpinnerIcon>
-    with SingleTickerProviderStateMixin {
-  late final AnimationController _controller;
-
-  @override
-  void initState() {
-    super.initState();
-    _controller = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 1200),
-    )..repeat();
-  }
-
-  @override
-  void dispose() {
-    _controller.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return RotationTransition(
-      turns: _controller,
-      child: CustomPaint(
-        size: Size(widget.size, widget.size),
-        painter: _DotsSpinnerPainter(color: widget.color),
-      ),
-    );
-  }
-}
-
-class _DotsSpinnerPainter extends CustomPainter {
-  final Color color;
-
-  _DotsSpinnerPainter({required this.color});
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final center = Offset(size.width / 2, size.height / 2);
-    final radius = size.width / 2 - 2.5;
-    const dotCount = 8;
-    const dotRadius = 1.35;
-
-    for (int i = 0; i < dotCount; i++) {
-      final angle = (i * 2 * math.pi) / dotCount - (math.pi / 2);
-      final x = center.dx + radius * math.cos(angle);
-      final y = center.dy + radius * math.sin(angle);
-      final opacity = ((i + 1) / dotCount).clamp(0.2, 1.0);
-
-      final paint = Paint()
-        ..color = color.withValues(alpha: opacity)
-        ..style = PaintingStyle.fill;
-
-      canvas.drawCircle(Offset(x, y), dotRadius, paint);
-    }
-  }
-
-  @override
-  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
 }

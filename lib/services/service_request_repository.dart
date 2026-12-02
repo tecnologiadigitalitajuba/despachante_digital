@@ -278,6 +278,7 @@ class ServiceRequestRepository {
       final requestData = request.toJson()
         ..remove('anexos')
         ..remove('attachments');
+
       batch.set(requestRef, {
         ...requestData,
         ...firestoreFields,

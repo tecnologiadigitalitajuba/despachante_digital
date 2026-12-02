@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/material.dart';
@@ -7,6 +8,8 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../dialogs/agendar_instalacao_placa_dialog.dart';
 import '../dialogs/agendar_vistoria_dialog.dart';
+import '../firebase/FireStoreDB.dart';
+import '../models/services/registro_servicos.dart';
 import '../services/active_order_storage.dart';
 import '../services/authentication_flow.dart';
 import '../services/document_file_service.dart';
@@ -32,30 +35,98 @@ class TelaAcompanhamentoProcesso extends StatefulWidget {
 }
 
 class _TelaAcompanhamentoProcessoState
-    extends State<TelaAcompanhamentoProcesso> {
+    extends State<TelaAcompanhamentoProcesso> with WidgetsBindingObserver {
   late OrderModel _pedidoAtual;
   late final MercadoPagoCobrancaService _cobrancaService;
   StreamSubscription<StatusCobranca?>? _assinaturaCobranca;
+  StreamSubscription<DocumentSnapshot<Map<String, dynamic>>>? _assinaturaFirestoreOrder;
   StatusCobranca? _statusCobranca;
   String? _erroCobranca;
   bool _criandoCheckout = false;
   bool _recebeuStatusCobranca = false;
   bool _pendenciasVistoriaResolvidas = false;
+  bool _pagamentoConfirmadoNestaSessao = false;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _pedidoAtual = widget.pedido;
+    _pagamentoConfirmadoNestaSessao = _pedidoAtual.pagamentoConfirmado;
     _cobrancaService = MercadoPagoCobrancaService();
-    if (_pedidoAtual.pagamentoConfirmado) {
-      _pedidoAtual = _pedidoComPagamento(false);
-    }
+    _cobrancaService.ping();
     if (widget.statusCobrancaStream != null) {
       _acompanharCobranca(widget.statusCobrancaStream!);
     } else if (Firebase.apps.isNotEmpty) {
       _acompanharCobranca(
         _cobrancaService.acompanharStatus(_pedidoAtual.protocolo),
       );
+      _assinaturaFirestoreOrder = FireStoreDB.firestore
+          .collection('solicitacoes_servico')
+          .doc(_pedidoAtual.protocolo)
+          .snapshots()
+          .listen((snapshot) {
+            if (!snapshot.exists || snapshot.data() == null) return;
+            final data = snapshot.data()!;
+            if (!mounted) return;
+
+            final status = data['status']?.toString() ?? _pedidoAtual.status;
+            final pagamentoConfirmado =
+                data['pagamentoConfirmado'] == true ||
+                _pagamentoConfirmadoNestaSessao ||
+                _pedidoAtual.pagamentoConfirmado;
+            final pagamentoPermitido = data['pagamentoPermitido'] == true;
+            final observacaoPendencia = data['observacaoPendencia']?.toString() ?? _pedidoAtual.observacaoPendencia;
+            final vistoriaAgendada = data['vistoriaAgendada']?.toString() ?? _pedidoAtual.vistoriaAgendada;
+            final placaAgendada = data['placaAgendada']?.toString() ?? _pedidoAtual.placaAgendada;
+
+            final rawStages = data['etapas'] as List<dynamic>?;
+            final etapasList = rawStages != null
+                ? rawStages.map((s) {
+                    final item = s as Map<String, dynamic>;
+                    return TrackingStep(
+                      titulo: item['titulo']?.toString() ?? '',
+                      descricao: item['descricao']?.toString() ?? '',
+                      dataHora: item['dataHora']?.toString() ?? 'Pendente',
+                      concluida: item['concluida'] == true,
+                      atual: item['atual'] == true,
+                    );
+                  }).toList()
+                : _pedidoAtual.etapas;
+
+            final emittedDocs = (data['documentosEmitidos'] as Map?)
+                ?.map((k, v) => MapEntry(k.toString(), v.toString()));
+            final emittedPaths = (data['documentosEmitidosPaths'] as Map?)
+                ?.map((k, v) => MapEntry(k.toString(), v.toString()));
+
+            final rawValor = (data['valor'] as num?)?.toDouble() ?? _pedidoAtual.valor;
+            final valorFinal = RegistroServicos.obterValorHonorarios(
+              id: data['idServico']?.toString() ?? data['serviceId']?.toString(),
+              titulo: _pedidoAtual.servicoTitulo,
+              valorOriginal: rawValor,
+            );
+
+            setState(() {
+              _pedidoAtual = OrderModel(
+                protocolo: _pedidoAtual.protocolo,
+                servicoTitulo: _pedidoAtual.servicoTitulo,
+                clienteNome: _pedidoAtual.clienteNome,
+                telefoneCliente: _pedidoAtual.telefoneCliente,
+                valor: valorFinal,
+                status: status,
+                pagamentoConfirmado: pagamentoConfirmado,
+                pagamentoPermitido: pagamentoPermitido,
+                observacaoPendencia: observacaoPendencia,
+                vistoriaAgendada: vistoriaAgendada,
+                placaAgendada: placaAgendada,
+                documentosEmitidos: emittedDocs ?? _pedidoAtual.documentosEmitidos,
+                documentosEmitidosPaths: emittedPaths ?? _pedidoAtual.documentosEmitidosPaths,
+                arquivos: _pedidoAtual.arquivos,
+                arquivosPaths: _pedidoAtual.arquivosPaths,
+                etapas: etapasList,
+              );
+            });
+          });
     } else {
       _erroCobranca =
           'Não foi possível conectar ao Firebase para confirmar o pagamento.';
@@ -66,13 +137,20 @@ class _TelaAcompanhamentoProcessoState
     _assinaturaCobranca = statusStream.listen(
       (status) async {
         if (!mounted) return;
+        final st = status?.status.toUpperCase();
+        if (st == 'APPROVED') {
+          _pagamentoConfirmadoNestaSessao = true;
+          closeInAppWebView();
+        } else if (st == 'REJECTED' || st == 'CANCELLED' || st == 'CANCELADO' || st == 'REFUNDED') {
+          closeInAppWebView();
+        }
         setState(() {
           _statusCobranca = status;
           _erroCobranca = null;
         });
         try {
           await _aplicarConfirmacaoDoGateway(
-            status?.status.toUpperCase() == 'APPROVED',
+            _pagamentoConfirmadoNestaSessao,
             force: !_recebeuStatusCobranca,
           );
           _recebeuStatusCobranca = true;
@@ -101,9 +179,10 @@ class _TelaAcompanhamentoProcessoState
   }
 
   OrderModel _pedidoComPagamento(bool pago) {
+    final pagamentoConfirmado = _pedidoAtual.pagamentoConfirmado || pago;
     final observacao = _pedidoAtual.observacaoPendencia;
     final observacaoLower = observacao.toLowerCase();
-    final observacaoPagamento = pago
+    final observacaoPagamento = pagamentoConfirmado
         ? observacaoLower.contains('pagamento confirmado') ||
               observacaoLower.contains('pagamento liberado') ||
               observacaoLower.contains('aguardando pagamento')
@@ -115,10 +194,10 @@ class _TelaAcompanhamentoProcessoState
       telefoneCliente: _pedidoAtual.telefoneCliente,
       valor: _pedidoAtual.valor,
       status: _pedidoAtual.status,
-      pagamentoConfirmado: pago,
+      pagamentoConfirmado: pagamentoConfirmado,
       pagamentoPermitido: _pedidoAtual.pagamentoPermitido,
       observacaoPendencia: observacaoPagamento
-          ? pago
+          ? pagamentoConfirmado
                 ? 'Pagamento confirmado pelo Mercado Pago. Por favor, agende a vistoria veicular.'
                 : 'Aguardando confirmação do pagamento pelo Mercado Pago.'
           : observacao,
@@ -133,14 +212,14 @@ class _TelaAcompanhamentoProcessoState
         if (titulo.contains('pagamento')) {
           return TrackingStep(
             titulo: e.titulo,
-            descricao: pago
+            descricao: pagamentoConfirmado
                 ? 'Pagamento efetuado e confirmado pelo Mercado Pago.'
                 : 'Aguardando confirmação do pagamento pelo Mercado Pago.',
-            dataHora: pago ? 'Concluído' : 'Pendente',
-            concluida: pago,
+            dataHora: pagamentoConfirmado ? 'Concluído' : 'Pendente',
+            concluida: pagamentoConfirmado,
             atual: false,
           );
-        } else if (pago && titulo.contains('vistoria')) {
+        } else if (pagamentoConfirmado && titulo.contains('vistoria')) {
           return TrackingStep(
             titulo: e.titulo,
             descricao: 'Pagamento confirmado. Agende a vistoria do veículo.',
@@ -158,9 +237,17 @@ class _TelaAcompanhamentoProcessoState
     bool pago, {
     bool force = false,
   }) async {
-    if (!force && _pedidoAtual.pagamentoConfirmado == pago) return;
+    if (pago) _pagamentoConfirmadoNestaSessao = true;
+    final pagamentoConfirmado =
+        _pagamentoConfirmadoNestaSessao ||
+        _pedidoAtual.pagamentoConfirmado ||
+        pago;
+    if (!force &&
+        _pedidoAtual.pagamentoConfirmado == pagamentoConfirmado) {
+      return;
+    }
 
-    final pedidoAtualizado = _pedidoComPagamento(pago);
+    final pedidoAtualizado = _pedidoComPagamento(pagamentoConfirmado);
     await ActiveOrderStorage.saveActiveOrder(pedidoAtualizado);
 
     if (mounted) {
@@ -171,6 +258,7 @@ class _TelaAcompanhamentoProcessoState
   Future<void> _abrirCheckout() async {
     if (_criandoCheckout || _pedidoAtual.pagamentoConfirmado) return;
 
+    debugPrint('[USER_FLOW] [PAGAMENTO] Usuário solicitou checkout para protocolo: ${_pedidoAtual.protocolo}, serviço: ${_pedidoAtual.servicoTitulo}');
     setState(() {
       _criandoCheckout = true;
       _erroCobranca = null;
@@ -187,14 +275,20 @@ class _TelaAcompanhamentoProcessoState
         if (user == null || user.isAnonymous) {
           throw StateError('Entre em uma conta cadastrada para pagar.');
         }
+        final valorCobranca = RegistroServicos.obterValorHonorarios(
+          titulo: _pedidoAtual.servicoTitulo,
+          valorOriginal: _pedidoAtual.valor,
+        );
+        debugPrint('[USER_FLOW] [PAGAMENTO] Chamando API do Render (Mercado Pago)... Valor: R\$ $valorCobranca');
         final checkout = await _cobrancaService.criarCheckout(
           firebaseIdToken: (await user.getIdToken(true))!,
           solicitacaoId: _pedidoAtual.protocolo,
           nome: _pedidoAtual.clienteNome,
-          valor: _pedidoAtual.valor,
+          valor: valorCobranca,
           descricao: _pedidoAtual.servicoTitulo,
         );
         checkoutUrl = checkout.checkoutUrl;
+        debugPrint('[USER_FLOW] [PAGAMENTO] Resposta da API do Render recebida com sucesso. URL: $checkoutUrl');
         if (mounted) {
           setState(() {
             _statusCobranca = StatusCobranca(
@@ -217,11 +311,18 @@ class _TelaAcompanhamentoProcessoState
 
       bool launched = false;
       try {
-        launched = await launchUrl(uri, mode: LaunchMode.platformDefault);
+        launched = await launchUrl(
+          uri,
+          mode: LaunchMode.inAppBrowserView,
+        );
       } catch (_) {
         try {
-          launched = await launchUrl(uri, mode: LaunchMode.externalApplication);
-        } catch (_) {}
+          launched = await launchUrl(uri, mode: LaunchMode.platformDefault);
+        } catch (_) {
+          try {
+            launched = await launchUrl(uri, mode: LaunchMode.externalApplication);
+          } catch (_) {}
+        }
       }
 
       if (!launched) {
@@ -262,8 +363,33 @@ class _TelaAcompanhamentoProcessoState
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      closeInAppWebView();
+      if (Firebase.apps.isNotEmpty) {
+        FireStoreDB.firestore
+            .collection('solicitacoes_servico')
+            .doc(_pedidoAtual.protocolo)
+            .get()
+            .then((doc) {
+              if (doc.exists && doc.data() != null && mounted) {
+                final data = doc.data()!;
+                final pago = data['pagamentoConfirmado'] == true;
+                if (pago && !_pedidoAtual.pagamentoConfirmado) {
+                  _aplicarConfirmacaoDoGateway(true);
+                }
+              }
+            })
+            .catchError((_) {});
+      }
+    }
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _assinaturaCobranca?.cancel();
+    _assinaturaFirestoreOrder?.cancel();
     _cobrancaService.dispose();
     super.dispose();
   }
@@ -358,7 +484,24 @@ class _TelaAcompanhamentoProcessoState
       etapas: etapasAtualizadas,
     );
 
-    await ActiveOrderStorage.saveActiveOrder(pedidoComEtapaVistoria);
+    try {
+      await ActiveOrderStorage.saveActiveOrder(
+        pedidoComEtapaVistoria,
+        requireFirestoreSync: true,
+      );
+    } catch (error, stackTrace) {
+      debugPrint('Falha ao salvar agendamento da vistoria: $error');
+      debugPrintStack(stackTrace: stackTrace);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Erro ao sincronizar agendamento com o servidor: $error'),
+            backgroundColor: const Color(0xFFDC2626),
+          ),
+        );
+      }
+      return;
+    }
 
     if (mounted) {
       setState(() {
@@ -444,6 +587,21 @@ class _TelaAcompanhamentoProcessoState
   }
 
   void _abrirAgendamentoPlaca() {
+    final detranApproved = _pedidoAtual.etapas.any(
+      (e) => e.titulo.toLowerCase().contains('detran') && e.concluida,
+    ) || ActiveOrderStorage.isDetranPlateApprovalRecorded(_pedidoAtual);
+
+    if (!detranApproved) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'O agendamento da instalação de placas só será liberado após a liberação do DETRAN.',
+          ),
+          backgroundColor: Color(0xFFF59E0B),
+        ),
+      );
+      return;
+    }
     showDialog(
       context: context,
       builder: (_) =>
@@ -488,6 +646,86 @@ class _TelaAcompanhamentoProcessoState
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
+            // BANNER DA ETAPA ATUAL (COR CHAMATIVA)
+            Builder(
+              builder: (context) {
+                final currentStep = _pedidoAtual.etapas.firstWhere(
+                  (e) => e.atual,
+                  orElse: () => _pedidoAtual.etapas.isNotEmpty ? _pedidoAtual.etapas.first : TrackingStep(titulo: 'Em andamento', descricao: '', dataHora: 'Pendente', concluida: false, atual: true),
+                );
+                return Container(
+                  width: double.infinity,
+                  margin: const EdgeInsets.only(bottom: 16),
+                  padding: const EdgeInsets.all(16),
+                  decoration: BoxDecoration(
+                    gradient: const LinearGradient(
+                      colors: [Color(0xFF2563EB), Color(0xFF7C3AED), Color(0xFFDB2777)],
+                      begin: Alignment.topLeft,
+                      end: Alignment.bottomRight,
+                    ),
+                    borderRadius: BorderRadius.circular(16),
+                    boxShadow: [
+                      BoxShadow(
+                        color: const Color(0xFF7C3AED).withValues(alpha: 0.4),
+                        blurRadius: 12,
+                        offset: const Offset(0, 4),
+                      ),
+                    ],
+                  ),
+                  child: Row(
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: Colors.white.withValues(alpha: 0.2),
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        child: const Icon(
+                          Icons.radar_rounded,
+                          color: Colors.white,
+                          size: 24,
+                        ),
+                      ),
+                      const SizedBox(width: 14),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Text(
+                              '📍 ETAPA ATUAL DO PROCESSO',
+                              style: TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.bold,
+                                color: Color(0xFFFDE047),
+                                letterSpacing: 0.8,
+                              ),
+                            ),
+                            const SizedBox(height: 4),
+                            Text(
+                              currentStep.titulo,
+                              style: const TextStyle(
+                                fontSize: 16,
+                                fontWeight: FontWeight.bold,
+                                color: Colors.white,
+                              ),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              currentStep.descricao.isEmpty ? 'Aguardando andamento...' : currentStep.descricao,
+                              style: const TextStyle(
+                                fontSize: 12,
+                                color: Color(0xFFE2E8F0),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                );
+              },
+            ),
+
             // OBSERVATION / PENDENCY NOTICE FROM DISPATCHER
             if (_pedidoAtual.observacaoPendencia.isNotEmpty) ...[
               Container(
@@ -786,44 +1024,21 @@ class _TelaAcompanhamentoProcessoState
                               child: AnimatedSwitcher(
                                 duration: const Duration(milliseconds: 250),
                                 child: _criandoCheckout
-                                    ? Column(
+                                    ? Row(
                                         key: const ValueKey('loading'),
-                                        mainAxisSize: MainAxisSize.min,
-                                        children: [
-                                          const Row(
-                                            mainAxisAlignment:
-                                                MainAxisAlignment.center,
-                                            children: [
-                                              SizedBox(
-                                                width: 16,
-                                                height: 16,
-                                                child:
-                                                    CircularProgressIndicator(
-                                                      strokeWidth: 2,
-                                                      color: Colors.white,
-                                                    ),
-                                              ),
-                                              SizedBox(width: 8),
-                                              Text('Carregando pagamento...'),
-                                            ],
-                                          ),
-                                          const SizedBox(height: 8),
-                                          ClipRRect(
-                                            borderRadius: BorderRadius.circular(
-                                              4,
+                                        mainAxisAlignment:
+                                            MainAxisAlignment.center,
+                                        children: const [
+                                          SizedBox(
+                                            width: 16,
+                                            height: 16,
+                                            child: CircularProgressIndicator(
+                                              strokeWidth: 2,
+                                              color: Colors.white,
                                             ),
-                                            child:
-                                                const LinearProgressIndicator(
-                                                  minHeight: 4,
-                                                  backgroundColor: Color(
-                                                    0x66FFFFFF,
-                                                  ),
-                                                  valueColor:
-                                                      AlwaysStoppedAnimation<
-                                                        Color
-                                                      >(Colors.white),
-                                                ),
                                           ),
+                                          SizedBox(width: 8),
+                                          Text('Acordando API e gerando checkout...'),
                                         ],
                                       )
                                     : Row(
@@ -952,7 +1167,7 @@ class _TelaAcompanhamentoProcessoState
                                         'Arquivo: ${doc.value}',
                                         style: const TextStyle(
                                           fontSize: 11,
-                                          color: Color(0xFF94A3B8),
+                                          color: Color(0xFFCBD5E1),
                                         ),
                                       ),
                                     ],
@@ -1141,6 +1356,7 @@ class _TelaAcompanhamentoProcessoState
                         ),
                       ),
                     ],
+                    _buildLocalizacaoDespachanteProgressCard(),
                     const SizedBox(height: 14),
                     SizedBox(
                       width: double.infinity,
@@ -1174,63 +1390,139 @@ class _TelaAcompanhamentoProcessoState
               ),
             ] else if (_pedidoAtual.vistoriaAgendada != null &&
                 _pedidoAtual.vistoriaAgendada!.isNotEmpty) ...[
-              const SizedBox(height: 16),
-              Container(
-                width: double.infinity,
-                padding: const EdgeInsets.all(14),
-                decoration: BoxDecoration(
-                  color: const Color(0xFF10B981).withValues(alpha: 0.15),
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(
-                    color: const Color(0xFF10B981).withValues(alpha: 0.3),
-                  ),
-                ),
-                child: Row(
-                  children: [
-                    const Icon(
-                      Icons.check_circle,
-                      color: Color(0xFF34D399),
-                      size: 22,
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
+              Builder(
+                builder: (context) {
+                  final vistoriaDone = _pedidoAtual.etapas.any(
+                    (e) => e.titulo.toLowerCase().contains('vistoria') && e.concluida,
+                  );
+                  if (vistoriaDone) {
+                    return Container(
+                      width: double.infinity,
+                      margin: const EdgeInsets.only(top: 16),
+                      padding: const EdgeInsets.all(14),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF10B981).withValues(alpha: 0.15),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(
+                          color: const Color(0xFF10B981).withValues(alpha: 0.3),
+                        ),
+                      ),
+                      child: Row(
                         children: [
-                          const Text(
-                            'Vistoria Agendada com Sucesso!',
-                            style: TextStyle(
-                              fontSize: 13,
-                              fontWeight: FontWeight.bold,
-                              color: Color(0xFF34D399),
-                            ),
+                          const Icon(
+                            Icons.check_circle,
+                            color: Color(0xFF34D399),
+                            size: 22,
                           ),
-                          const SizedBox(height: 2),
-                          Text(
-                            _pedidoAtual.vistoriaAgendada!,
-                            style: const TextStyle(
-                              fontSize: 12,
-                              color: Colors.white,
-                              fontWeight: FontWeight.w600,
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                const Text(
+                                  'Vistoria Aprovada pela Equipe',
+                                  style: TextStyle(
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.bold,
+                                    color: Color(0xFF34D399),
+                                  ),
+                                ),
+                                const SizedBox(height: 2),
+                                Text(
+                                  _pedidoAtual.vistoriaAgendada!,
+                                  style: const TextStyle(
+                                    fontSize: 12,
+                                    color: Colors.white,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ],
                             ),
                           ),
                         ],
                       ),
+                    );
+                  }
+                  return Container(
+                    width: double.infinity,
+                    margin: const EdgeInsets.only(top: 16),
+                    padding: const EdgeInsets.all(16),
+                    decoration: BoxDecoration(
+                      gradient: const LinearGradient(
+                        colors: [Color(0xFF8B5CF6), Color(0xFFEC4899)],
+                        begin: Alignment.topLeft,
+                        end: Alignment.bottomRight,
+                      ),
+                      borderRadius: BorderRadius.circular(16),
+                      border: Border.all(
+                        color: const Color(0xFFF43F5E),
+                        width: 1.5,
+                      ),
                     ),
-                  ],
-                ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            const Icon(
+                              Icons.event_available_rounded,
+                              color: Colors.white,
+                              size: 22,
+                            ),
+                            const SizedBox(width: 10),
+                            const Expanded(
+                              child: Text(
+                                'Vistoria Agendada • Alteração Disponível',
+                                style: TextStyle(
+                                  fontSize: 14,
+                                  fontWeight: FontWeight.bold,
+                                  color: Colors.white,
+                                ),
+                              ),
+                            ),
+                            TextButton.icon(
+                              onPressed: _abrirAgendamentoVistoria,
+                              style: TextButton.styleFrom(
+                                backgroundColor: Colors.white,
+                                foregroundColor: const Color(0xFF8B5CF6),
+                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                              ),
+                              icon: const Icon(Icons.edit_calendar, size: 16),
+                              label: const Text('Alterar', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold)),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 6),
+                        Text(
+                          'Data e Horário: ${_pedidoAtual.vistoriaAgendada!}',
+                          style: const TextStyle(
+                            fontSize: 13,
+                            color: Colors.white,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ],
+                    ),
+                  );
+                },
               ),
             ],
 
             // SEÇÃO DE AGENDAMENTO DE INSTALAÇÃO DE PLACAS (PÓS-DETRAN / PLACAS)
-            if (_pedidoAtual.etapas.any(
+            if ((_pedidoAtual.etapas.any(
                   (e) =>
                       (e.titulo.toLowerCase().contains('placas') ||
                           e.titulo.toLowerCase().contains('instalação')) &&
                       e.atual,
-                ) &&
+                ) ||
+                _pedidoAtual.etapas.any(
+                  (e) => e.titulo.toLowerCase().contains('detran') && e.concluida,
+                )) &&
                 (_pedidoAtual.placaAgendada == null ||
-                    _pedidoAtual.placaAgendada!.isEmpty)) ...[
+                    _pedidoAtual.placaAgendada!.isEmpty) &&
+                (_pedidoAtual.etapas.any(
+                  (e) => e.titulo.toLowerCase().contains('detran') && e.concluida,
+                ) || ActiveOrderStorage.isDetranPlateApprovalRecorded(_pedidoAtual))) ...[
               const SizedBox(height: 16),
               Container(
                 width: double.infinity,
@@ -1272,6 +1564,7 @@ class _TelaAcompanhamentoProcessoState
                       'Processo encaminhado pelo DETRAN. Escolha o dia (segunda a sexta, exceto feriados) e horário (09:30 às 11:30 ou 13:00 às 17:00) para a instalação da placa.',
                       style: TextStyle(fontSize: 12, color: Color(0xFFD1FAE5)),
                     ),
+                    _buildLocalizacaoDespachanteProgressCard(),
                     const SizedBox(height: 14),
                     SizedBox(
                       width: double.infinity,
@@ -1298,51 +1591,121 @@ class _TelaAcompanhamentoProcessoState
               ),
             ] else if (_pedidoAtual.placaAgendada != null &&
                 _pedidoAtual.placaAgendada!.isNotEmpty) ...[
-              const SizedBox(height: 16),
-              Container(
-                width: double.infinity,
-                padding: const EdgeInsets.all(14),
-                decoration: BoxDecoration(
-                  color: const Color(0xFF10B981).withValues(alpha: 0.15),
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(
-                    color: const Color(0xFF10B981).withValues(alpha: 0.3),
-                  ),
-                ),
-                child: Row(
-                  children: [
-                    const Icon(
-                      Icons.check_circle,
-                      color: Color(0xFF34D399),
-                      size: 22,
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
+              Builder(
+                builder: (context) {
+                  final placasDone = _pedidoAtual.etapas.any(
+                    (e) => (e.titulo.toLowerCase().contains('placas') || e.titulo.toLowerCase().contains('instalação')) && e.concluida,
+                  );
+                  if (placasDone) {
+                    return Container(
+                      width: double.infinity,
+                      margin: const EdgeInsets.only(top: 16),
+                      padding: const EdgeInsets.all(14),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF10B981).withValues(alpha: 0.15),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(
+                          color: const Color(0xFF10B981).withValues(alpha: 0.3),
+                        ),
+                      ),
+                      child: Row(
                         children: [
-                          const Text(
-                            'Instalação de Placa Agendada com Sucesso!',
-                            style: TextStyle(
-                              fontSize: 13,
-                              fontWeight: FontWeight.bold,
-                              color: Color(0xFF34D399),
-                            ),
+                          const Icon(
+                            Icons.check_circle,
+                            color: Color(0xFF34D399),
+                            size: 22,
                           ),
-                          const SizedBox(height: 2),
-                          Text(
-                            _pedidoAtual.placaAgendada!,
-                            style: const TextStyle(
-                              fontSize: 12,
-                              color: Colors.white,
-                              fontWeight: FontWeight.w600,
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                const Text(
+                                  'Instalação de Placa Concluída',
+                                  style: TextStyle(
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.bold,
+                                    color: Color(0xFF34D399),
+                                  ),
+                                ),
+                                const SizedBox(height: 2),
+                                Text(
+                                  _pedidoAtual.placaAgendada!,
+                                  style: const TextStyle(
+                                    fontSize: 12,
+                                    color: Colors.white,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ],
                             ),
                           ),
                         ],
                       ),
+                    );
+                  }
+                  return Container(
+                    width: double.infinity,
+                    margin: const EdgeInsets.only(top: 16),
+                    padding: const EdgeInsets.all(16),
+                    decoration: BoxDecoration(
+                      gradient: const LinearGradient(
+                        colors: [Color(0xFF8B5CF6), Color(0xFFEC4899)],
+                        begin: Alignment.topLeft,
+                        end: Alignment.bottomRight,
+                      ),
+                      borderRadius: BorderRadius.circular(16),
+                      border: Border.all(
+                        color: const Color(0xFFF43F5E),
+                        width: 1.5,
+                      ),
                     ),
-                  ],
-                ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            const Icon(
+                              Icons.directions_car_rounded,
+                              color: Colors.white,
+                              size: 22,
+                            ),
+                            const SizedBox(width: 10),
+                            const Expanded(
+                              child: Text(
+                                'Instalação Agendada • Alteração Disponível',
+                                style: TextStyle(
+                                  fontSize: 14,
+                                  fontWeight: FontWeight.bold,
+                                  color: Colors.white,
+                                ),
+                              ),
+                            ),
+                            TextButton.icon(
+                              onPressed: _abrirAgendamentoPlaca,
+                              style: TextButton.styleFrom(
+                                backgroundColor: Colors.white,
+                                foregroundColor: const Color(0xFF8B5CF6),
+                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                              ),
+                              icon: const Icon(Icons.edit_calendar, size: 16),
+                              label: const Text('Alterar', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold)),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 6),
+                        Text(
+                          'Data e Horário: ${_pedidoAtual.placaAgendada!}',
+                          style: const TextStyle(
+                            fontSize: 13,
+                            color: Colors.white,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ],
+                    ),
+                  );
+                },
               ),
             ],
 
@@ -1434,7 +1797,7 @@ class _TelaAcompanhamentoProcessoState
                                       etapa.dataHora,
                                       style: const TextStyle(
                                         fontSize: 11,
-                                        color: Color(0xFF94A3B8),
+                                        color: Color(0xFFCBD5E1),
                                       ),
                                     ),
                                   ],
@@ -1507,7 +1870,7 @@ class _TelaAcompanhamentoProcessoState
                   ),
                   subtitle: Text(
                     'Arquivo: ${entry.value} • Toque para ver',
-                    style: const TextStyle(color: Color(0xFF94A3B8)),
+                    style: const TextStyle(color: Color(0xFFCBD5E1)),
                   ),
                   trailing: Row(
                     mainAxisSize: MainAxisSize.min,
@@ -1632,6 +1995,89 @@ class _TelaAcompanhamentoProcessoState
             ),
           ],
         ),
+      ),
+    );
+  }
+
+  Widget _buildLocalizacaoDespachanteProgressCard() {
+    return Container(
+      margin: const EdgeInsets.symmetric(vertical: 8),
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: Colors.white.withValues(alpha: 0.12),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: Colors.white.withValues(alpha: 0.25)),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Container(
+            padding: const EdgeInsets.all(6),
+            decoration: BoxDecoration(
+              color: Colors.white.withValues(alpha: 0.2),
+              borderRadius: BorderRadius.circular(8),
+            ),
+            child: const Icon(Icons.map_rounded, color: Color(0xFFFBBF24), size: 18),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Text(
+                  'Endereço do Despachante',
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.bold,
+                    color: Colors.white,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                const Text(
+                  'Praça Doutor José Brsaz, n° 55, Morro Chic (Frente à Rodoviária)',
+                  style: TextStyle(
+                    fontSize: 10,
+                    color: Color(0xFFE2E8F0),
+                    height: 1.3,
+                  ),
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                const SizedBox(height: 4),
+                InkWell(
+                  onTap: () async {
+                    final query = Uri.encodeComponent('Praça Doutor José Brsaz, 55, Morro Chic, Itajubá - MG');
+                    final uri = Uri.parse('https://www.google.com/maps/search/?api=1&query=$query');
+                    try {
+                      await launchUrl(uri, mode: LaunchMode.externalApplication);
+                    } catch (_) {
+                      try {
+                        await launchUrl(uri, mode: LaunchMode.platformDefault);
+                      } catch (_) {}
+                    }
+                  },
+                  child: const Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(Icons.directions, size: 12, color: Colors.white),
+                      SizedBox(width: 3),
+                      Text(
+                        'Abrir no Google Maps',
+                        style: TextStyle(
+                          fontSize: 10,
+                          fontWeight: FontWeight.bold,
+                          color: Colors.white,
+                          decoration: TextDecoration.underline,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
       ),
     );
   }

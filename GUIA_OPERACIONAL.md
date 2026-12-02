@@ -78,7 +78,8 @@ Projeto: `aplicativo-despachante-online`.
 
 ### 3.2 Firestore
 - [ ] Banco de dados criado (modo production).
-- [ ] Regras publicadas (comando na seção 4).
+- [ ] Regras atualizadas e publicadas (comando na seção 4); elas bloqueiam
+      aprovação da vistoria, avanço ao DETRAN e conclusão fora da sequência.
 - [ ] Coleção `usuarios`: conta da equipe com `papel: "despachante"`.
       Exemplo:
       ```
@@ -105,6 +106,9 @@ Projeto: `aplicativo-despachante-online`.
 - [ ] API de cobrança no ar com verificação do Firebase ID token (Admin SDK).
 - [ ] Webhook grava no Firestore, no pedido: `pagamentoConfirmado: true` e
       status `APPROVED`; o app só trata pagamento como quitado nesse status.
+- [ ] A confirmação deve ser gravada somente pelo webhook/backend após aprovação
+      do Mercado Pago. Depois de `pagamentoConfirmado: true`, o backend não deve
+      voltar o campo para `false`, mesmo em caso de estorno ou contestação.
 - [ ] URL pública informada via `--dart-define=API_COBRANCAS_BASE_URL=...`.
 
 ---
@@ -115,7 +119,7 @@ Projeto: `aplicativo-despachante-online`.
 # Na raiz do projeto:
 firebase login
 
-# Regras do Firestore (já compiladas e publicadas na manutenção atual)
+# Publicar as regras atualizadas do Firestore
 firebase deploy --only firestore:rules --project aplicativo-despachante-online
 
 # Regras do Storage — executar DEPOIS de criar o bucket no Console

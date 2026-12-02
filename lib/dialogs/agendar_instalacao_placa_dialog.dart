@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 class AgendarInstalacaoPlacaDialog extends StatefulWidget {
   final ValueChanged<String> onAgendamentoConfirmado;
@@ -140,8 +141,11 @@ class _AgendarInstalacaoPlacaDialogState
           ),
         ],
       ),
-      content: SizedBox(
-        width: 440,
+      content: ConstrainedBox(
+        constraints: BoxConstraints(
+          maxWidth: 440,
+          maxHeight: MediaQuery.of(context).size.height * 0.75,
+        ),
         child: SingleChildScrollView(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -149,7 +153,61 @@ class _AgendarInstalacaoPlacaDialogState
             children: [
               const Text(
                 'Selecione a data (Segunda a Sexta, exceto feriados) e o horário disponível para a instalação da placa:',
-                style: TextStyle(fontSize: 12, color: Color(0xFF94A3B8)),
+                style: TextStyle(fontSize: 12, color: Color(0xFFCBD5E1)),
+              ),
+              const SizedBox(height: 12),
+              Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF020617),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: const Color(0xFF334155)),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Row(
+                      children: [
+                        Icon(Icons.location_on, color: Color(0xFFFBBF24), size: 16),
+                        SizedBox(width: 6),
+                        Text(
+                          'Endereço do Despachante (Instalação de Placa):',
+                          style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.white),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 4),
+                    const Text(
+                      'Praça Doutor José Brsaz, n° 55, Morro Chic\n(Em frente à Rodoviária, ao lado do Novo Hotel)',
+                      style: TextStyle(fontSize: 11, color: Color(0xFFCBD5E1), height: 1.3),
+                    ),
+                    const SizedBox(height: 8),
+                    SizedBox(
+                      width: double.infinity,
+                      child: OutlinedButton.icon(
+                        onPressed: () async {
+                          final query = Uri.encodeComponent('Praça Doutor José Brsaz, 55, Morro Chic, Itajubá - MG');
+                          final uri = Uri.parse('https://www.google.com/maps/search/?api=1&query=$query');
+                          try {
+                            await launchUrl(uri, mode: LaunchMode.externalApplication);
+                          } catch (_) {
+                            try {
+                              await launchUrl(uri, mode: LaunchMode.platformDefault);
+                            } catch (_) {}
+                          }
+                        },
+                        icon: const Icon(Icons.map, size: 14, color: Colors.white),
+                        label: const Text('Abrir no Google Maps', style: TextStyle(fontSize: 11, color: Colors.white)),
+                        style: OutlinedButton.styleFrom(
+                          side: const BorderSide(color: Color(0xFF334155)),
+                          backgroundColor: const Color(0xFF1E293B),
+                          padding: const EdgeInsets.symmetric(vertical: 6),
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
               ),
               const SizedBox(height: 16),
 
@@ -224,7 +282,7 @@ class _AgendarInstalacaoPlacaDialogState
 
               const Text(
                 'Manhã (09:30 às 11:30)',
-                style: TextStyle(fontSize: 11, color: Color(0xFF94A3B8)),
+                style: TextStyle(fontSize: 11, color: Color(0xFFCBD5E1)),
               ),
               const SizedBox(height: 6),
               Wrap(
@@ -262,7 +320,7 @@ class _AgendarInstalacaoPlacaDialogState
               const SizedBox(height: 12),
               const Text(
                 'Tarde (13:00 às 17:00)',
-                style: TextStyle(fontSize: 11, color: Color(0xFF94A3B8)),
+                style: TextStyle(fontSize: 11, color: Color(0xFFCBD5E1)),
               ),
               const SizedBox(height: 6),
               Wrap(
@@ -305,7 +363,7 @@ class _AgendarInstalacaoPlacaDialogState
           onPressed: () => Navigator.pop(context),
           child: const Text(
             'Cancelar',
-            style: TextStyle(color: Color(0xFF94A3B8)),
+            style: TextStyle(color: Color(0xFFCBD5E1)),
           ),
         ),
         ElevatedButton(

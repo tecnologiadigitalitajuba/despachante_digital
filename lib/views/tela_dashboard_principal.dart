@@ -4,9 +4,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter/widget_previews.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_core/firebase_core.dart';
+import 'package:url_launcher/url_launcher.dart';
 
+import '../main.dart';
 import '../firebase/FireStoreDB.dart';
-import '../dialogs/dialogo_consulta_rapida.dart';
 import 'admin_servicos_page.dart';
 import 'admin_kanban_page.dart';
 import 'perfil_usuario_page.dart';
@@ -196,30 +197,64 @@ class _TelaDashboardPrincipalState extends State<TelaDashboardPrincipal> {
               color: Color(0xFF34D399),
             ),
           ),
-        OutlinedButton.icon(
-          onPressed: () {
-            showDialog(
-              context: context,
-              builder: (_) => const DialogoConsultaRapida(),
+        ValueListenableBuilder<ThemeMode>(
+          valueListenable: themeNotifier,
+          builder: (context, mode, _) {
+            final isDark = mode == ThemeMode.dark;
+            return Container(
+              margin: const EdgeInsets.only(right: 8),
+              decoration: BoxDecoration(
+                color: isDark ? const Color(0xFF1E293B) : const Color(0xFFE2E8F0),
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: const Color(0xFF334155)),
+              ),
+              child: IconButton(
+                onPressed: () {
+                  themeNotifier.value =
+                      isDark ? ThemeMode.light : ThemeMode.dark;
+                },
+                icon: Icon(
+                  isDark ? Icons.light_mode_rounded : Icons.dark_mode_rounded,
+                  color: isDark ? const Color(0xFFFBBF24) : const Color(0xFF4F46E5),
+                  size: 18,
+                ),
+                tooltip: isDark ? 'Modo Claro' : 'Modo Escuro',
+                constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+                padding: EdgeInsets.zero,
+              ),
             );
           },
-          icon: const Icon(Icons.search, size: 16, color: Color(0xFF60A5FA)),
-          label: const Text(
-            'Consulta Placa',
-            style: TextStyle(fontSize: 12, color: Color(0xFFE2E8F0)),
-          ),
-          style: OutlinedButton.styleFrom(
-            backgroundColor: const Color(0xFF1E293B),
-            side: const BorderSide(color: Color(0xFF334155)),
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(8),
+        ),
+        Tooltip(
+          message: 'Praça Doutor José Brsaz, n° 55, Morro Chic, fica em frente a Rodoviaria do lado do Novo Hotel',
+          child: OutlinedButton.icon(
+            onPressed: () async {
+              final query = Uri.encodeComponent('Praça Doutor José Brsaz, 55, Morro Chic, Itajubá - MG');
+              final uri = Uri.parse('https://www.google.com/maps/search/?api=1&query=$query');
+              try {
+                await launchUrl(uri, mode: LaunchMode.externalApplication);
+              } catch (_) {
+                try {
+                  await launchUrl(uri, mode: LaunchMode.platformDefault);
+                } catch (_) {}
+              }
+            },
+            icon: const Icon(Icons.map_rounded, size: 16, color: Color(0xFFFBBF24)),
+            label: const Text(
+              'Praça Dr. José Brsaz, n° 55, Morro Chic (Frente à Rodoviária)',
+              style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.white),
+            ),
+            style: OutlinedButton.styleFrom(
+              backgroundColor: const Color(0xFF1E293B),
+              side: const BorderSide(color: Color(0xFF334155)),
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(8),
+              ),
             ),
           ),
         ),
-        const SizedBox(width: 14),
-        Container(height: 28, width: 1, color: const Color(0xFF1E293B)),
-        const SizedBox(width: 14),
+        const SizedBox(width: 8),
         GestureDetector(
           onTap: _openPerfilUsuario,
           behavior: HitTestBehavior.opaque,
@@ -308,7 +343,12 @@ class _TelaDashboardPrincipalState extends State<TelaDashboardPrincipal> {
                     subtitle: 'Painel Despachante',
                     subtitleColor: const Color(0xFF34D399),
                   ),
-                  _buildUserProfile(),
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      _buildUserProfile(),
+                    ],
+                  ),
                 ],
               ),
             ),
@@ -318,32 +358,8 @@ class _TelaDashboardPrincipalState extends State<TelaDashboardPrincipal> {
       );
     }
 
-    // 2. CLIENTE: Vê EXCLUSIVAMENTE a tela do cliente (Portal do Cliente)
-    return Scaffold(
-      appBar: PreferredSize(
-        preferredSize: const Size.fromHeight(68.0),
-        child: Container(
-          decoration: const BoxDecoration(
-            color: Color(0xFF0F172A),
-            border: Border(bottom: BorderSide(color: Color(0xFF1E293B))),
-          ),
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-          child: SafeArea(
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                _buildBrand(
-                  subtitle: 'Portal do Cliente',
-                  subtitleColor: const Color(0xFF60A5FA),
-                ),
-                _buildUserProfile(),
-              ],
-            ),
-          ),
-        ),
-      ),
-      body: const ClientPortalPage(),
-    );
+    // 2. CLIENTE: Vê EXCLUSIVAMENTE a tela do cliente (Portal do Cliente com header oficial único)
+    return const ClientPortalPage();
   }
 }
 

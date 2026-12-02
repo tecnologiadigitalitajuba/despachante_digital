@@ -51,4 +51,24 @@ void main() {
     expect(request.customerPhone, '123456789');
     expect(request.attachments.single.documentType, 'Nota fiscal');
   });
+
+  test('preserves appointment times in Firestore request data', () {
+    final request = SolicitacaoServico.fromJson({
+      'id': 'scheduled-request',
+      'serviceId': 'first_registration',
+      'serviceName': '1º Emplacamento',
+      'status': 'Aguardando vistoria',
+      'createdAt': DateTime.utc(2026, 11, 22).toIso8601String(),
+      'vistoriaAgendada': '30/11/2026 às 11:00',
+      'placaAgendada': '01/12/2026 às 14:30',
+      'fields': <String, String>{},
+      'attachments': [],
+    });
+
+    expect(request.status, 'Aguardando vistoria');
+    expect(request.vistoriaAgendada, '30/11/2026 às 11:00');
+    expect(request.placaAgendada, '01/12/2026 às 14:30');
+    expect(request.toJson()['vistoriaAgendada'], request.vistoriaAgendada);
+    expect(request.toJson()['placaAgendada'], request.placaAgendada);
+  });
 }

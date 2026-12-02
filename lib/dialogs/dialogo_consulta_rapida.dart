@@ -56,8 +56,11 @@ class _DialogoConsultaRapidaState extends State<DialogoConsultaRapida> {
           ),
         ],
       ),
-      content: SizedBox(
-        width: 360,
+      content: ConstrainedBox(
+        constraints: BoxConstraints(
+          maxWidth: 440,
+          maxHeight: MediaQuery.of(context).size.height * 0.75,
+        ),
         child: SingleChildScrollView(
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -72,7 +75,7 @@ class _DialogoConsultaRapidaState extends State<DialogoConsultaRapida> {
                   labelText: 'Placa do Veículo',
                   labelStyle: const TextStyle(
                     fontSize: 12,
-                    color: Color(0xFF94A3B8),
+                    color: Color(0xFFCBD5E1),
                   ),
                   filled: true,
                   fillColor: const Color(0xFF020617),
@@ -95,7 +98,7 @@ class _DialogoConsultaRapidaState extends State<DialogoConsultaRapida> {
                   labelText: 'RENAVAM',
                   labelStyle: const TextStyle(
                     fontSize: 12,
-                    color: Color(0xFF94A3B8),
+                    color: Color(0xFFCBD5E1),
                   ),
                   filled: true,
                   fillColor: const Color(0xFF020617),

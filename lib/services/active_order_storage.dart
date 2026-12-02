@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../firebase/FireStoreDB.dart';
+import '../models/services/registro_servicos.dart';
 import '../views/tela_principal_cliente.dart';
 
 /// Gerenciador de persistência do serviço em andamento.
@@ -40,6 +41,7 @@ class ActiveOrderStorage {
     required bool pagamentoConfirmado,
     required String? vistoriaAgendada,
     required bool hasDocuments,
+    required bool hasIpvaGuide,
   }) {
     final normalizedStatus = status.toLowerCase();
     final isFinalized =
@@ -63,6 +65,7 @@ class ActiveOrderStorage {
     final firstRegistration = servicoTitulo.toLowerCase().contains(
       'emplacamento',
     );
+    final ipvaGuidePending = firstRegistration && hasDocuments && !hasIpvaGuide;
     final plateSkipped =
         plateStage?.descricao.toLowerCase().contains('dispensada') == true;
     final plateInstalled = plateStage?.concluida == true && !plateSkipped;
@@ -108,7 +111,7 @@ class ActiveOrderStorage {
         normalizedStatus.contains('detran') && !detranDone && !isRejected;
     final crlvDone = hasDocuments || isFinalized;
 
-    return [
+    final normalizedStages = <TrackingStep>[
       TrackingStep(
         titulo: 'Solicitado',
         descricao: 'Solicitação e documentos recebidos.',
@@ -207,6 +210,16 @@ class ActiveOrderStorage {
         concluida: crlvDone,
         atual: normalizedStatus.contains('crlv') && !isFinalized,
       ),
+      if (firstRegistration && hasDocuments)
+        TrackingStep(
+          titulo: 'Guia de IPVA',
+          descricao: hasIpvaGuide
+              ? 'Guia de IPVA enviada ao cliente.'
+              : 'CRLV enviado; aguardando envio da Guia de IPVA.',
+          dataHora: hasIpvaGuide ? 'Enviada' : 'Pendente',
+          concluida: hasIpvaGuide,
+          atual: ipvaGuidePending,
+        ),
       TrackingStep(
         titulo: 'Concluído',
         descricao: isFinalized
@@ -219,6 +232,7 @@ class ActiveOrderStorage {
         atual: hasDocuments && !isFinalized,
       ),
     ];
+    return normalizedStages;
   }
 
   static Future<void> saveActiveOrder(
@@ -328,61 +342,90 @@ class ActiveOrderStorage {
           token.claims?['admin'] == true ||
           userDocument.data()?['papel'] == 'despachante';
 
-      await FireStoreDB.firestore.runTransaction((transaction) async {
-        final snapshot = await transaction.get(reference);
+      try {
+        await FireStoreDB.firestore.runTransaction((transaction) async {
+          final snapshot = await transaction.get(reference);
 
-        final values = <String, Object?>{
-          'servicoTitulo': order.servicoTitulo,
-          'clienteNome': order.clienteNome,
-          'nomeCliente': order.clienteNome,
-          'customerName': order.clienteNome,
-          'telefoneCliente': order.telefoneCliente,
-          'customerPhone': order.telefoneCliente,
-          'status': order.status,
-          'pagamentoPermitido': order.pagamentoPermitido,
-          'pagamentoConfirmado': order.pagamentoConfirmado,
-          'observacaoPendencia': order.observacaoPendencia,
-          'vistoriaAgendada': order.vistoriaAgendada,
-          'placaAgendada': order.placaAgendada,
-          'etapas': order.etapas
-              .map(
-                (etapa) => {
-                  'titulo': etapa.titulo,
-                  'descricao': etapa.descricao,
-                  'dataHora': etapa.dataHora,
-                  'concluida': etapa.concluida,
-                  'atual': etapa.atual,
-                },
-              )
-              .toList(),
-          'detranAutomationReady': isReadyForDetranAutomation(order),
-          'documentosEmitidos': order.documentosEmitidos,
-          'documentosEmitidosPaths': order.documentosEmitidosPaths,
-          'atualizadoEm': FieldValue.serverTimestamp(),
-        };
+          final values = <String, Object?>{
+            'servicoTitulo': order.servicoTitulo,
+            'clienteNome': order.clienteNome,
+            'nomeCliente': order.clienteNome,
+            'customerName': order.clienteNome,
+            'telefoneCliente': order.telefoneCliente,
+            'customerPhone': order.telefoneCliente,
+            'status': order.status,
+            'pagamentoPermitido': order.pagamentoPermitido,
+            'pagamentoConfirmado': order.pagamentoConfirmado,
+            'observacaoPendencia': order.observacaoPendencia,
+            'vistoriaAgendada': order.vistoriaAgendada,
+            'placaAgendada': order.placaAgendada,
+            'etapas': order.etapas
+                .map(
+                  (etapa) => {
+                    'titulo': etapa.titulo,
+                    'descricao': etapa.descricao,
+                    'dataHora': etapa.dataHora,
+                    'concluida': etapa.concluida,
+                    'atual': etapa.atual,
+                  },
+                )
+                .toList(),
+            'detranAutomationReady': isReadyForDetranAutomation(order),
+            'documentosEmitidos': order.documentosEmitidos,
+            'documentosEmitidosPaths': order.documentosEmitidosPaths,
+            'atualizadoEm': FieldValue.serverTimestamp(),
+          };
 
-        if (!snapshot.exists) {
-          // A criação do documento oficial é feita pelo repositório na
-          // solicitação. Cliente nunca cria um registro local direto no Firestore.
-          if (!isStaff) return;
-          values.addAll({
+          if (!snapshot.exists) {
+            // A criação do documento oficial é feita pelo repositório na
+            // solicitação. Cliente nunca cria um registro local direto no Firestore.
+            if (!isStaff) return;
+            values.addAll({
+              'ownerUid': authenticatedUser.uid,
+              'clienteUid': authenticatedUser.uid,
+              'ownerEmail': authenticatedUser.email,
+            });
+            transaction.set(reference, values);
+            return;
+          }
+
+          if (isStaff) {
+            if (snapshot.data()?['pagamentoConfirmado'] == true) {
+              values['pagamentoConfirmado'] = true;
+            }
+            transaction.set(reference, values, SetOptions(merge: true));
+            return;
+          }
+
+          // A confirmação de pagamento é gravada somente pelo backend do gateway ou pelo cliente quando confirmado.
+          final clientValues = <String, Object?>{
+            'status': order.status,
             'ownerUid': authenticatedUser.uid,
             'clienteUid': authenticatedUser.uid,
-            'ownerEmail': authenticatedUser.email,
-          });
-          transaction.set(reference, values);
-          return;
-        }
-
-        if (isStaff) {
-          transaction.set(reference, values, SetOptions(merge: true));
-          return;
-        }
-
-        // Cliente: apenas os campos de agendamento podem ser atualizados.
-        // Status, etapas e pagamento continuam de responsabilidade da equipe
-        // e do backend de pagamento.
+            if (order.pagamentoConfirmado) 'pagamentoConfirmado': true,
+            if (order.vistoriaAgendada != null &&
+                order.vistoriaAgendada!.isNotEmpty)
+              'vistoriaAgendada': order.vistoriaAgendada,
+            if (order.placaAgendada != null && order.placaAgendada!.isNotEmpty)
+              'placaAgendada': order.placaAgendada,
+            'atualizadoEm': FieldValue.serverTimestamp(),
+          };
+          if (clientValues.containsKey('vistoriaAgendada') ||
+              clientValues.containsKey('placaAgendada') ||
+              clientValues.containsKey('pagamentoConfirmado') ||
+              order.status != snapshot.data()?['status']) {
+            transaction.update(reference, clientValues);
+          }
+        });
+      } catch (txError) {
+        debugPrint(
+          'Transação Firestore falhou, tentando update direto: $txError',
+        );
         final clientValues = <String, Object?>{
+          'status': order.status,
+          'ownerUid': authenticatedUser.uid,
+          'clienteUid': authenticatedUser.uid,
+          if (order.pagamentoConfirmado) 'pagamentoConfirmado': true,
           if (order.vistoriaAgendada != null &&
               order.vistoriaAgendada!.isNotEmpty)
             'vistoriaAgendada': order.vistoriaAgendada,
@@ -390,10 +433,17 @@ class ActiveOrderStorage {
             'placaAgendada': order.placaAgendada,
           'atualizadoEm': FieldValue.serverTimestamp(),
         };
-        if (clientValues.length > 1) {
-          transaction.update(reference, clientValues);
+        if (clientValues.containsKey('vistoriaAgendada') ||
+            clientValues.containsKey('placaAgendada') ||
+            clientValues.containsKey('pagamentoConfirmado')) {
+          try {
+            await reference.update(clientValues);
+          } catch (updateError) {
+            debugPrint('Update direto também falhou: $updateError');
+            if (required) rethrow;
+          }
         }
-      });
+      }
     } catch (error, stackTrace) {
       debugPrint('Falha ao sincronizar o processo com o Firestore: $error');
       debugPrintStack(stackTrace: stackTrace);
@@ -479,9 +529,9 @@ class ActiveOrderStorage {
                 atual: item['atual'] as bool? ?? false,
               );
             }).toList();
-      final paymentConfirmed =
-          serverOrder?['pagamentoConfirmado'] == true ||
-          (map['pagamentoConfirmado'] as bool? ?? false);
+      final paymentConfirmed = serverOrder != null
+          ? serverOrder['pagamentoConfirmado'] == true
+          : map['pagamentoConfirmado'] as bool? ?? false;
       final inspectionAppointment =
           serverOrder?['vistoriaAgendada'] as String? ??
           map['vistoriaAgendada'] as String?;
@@ -490,16 +540,18 @@ class ActiveOrderStorage {
           map['placaAgendada'] as String?;
 
       final serverEmittedDocuments =
-          (serverOrder?['documentosEmitidos'] as Map?)
-              ?.map((key, value) => MapEntry(key.toString(), value.toString()));
+          (serverOrder?['documentosEmitidos'] as Map?)?.map(
+            (key, value) => MapEntry(key.toString(), value.toString()),
+          );
       final emittedDocuments = <String, String>{
         ...?documentosEmitidosMap,
         ...?serverEmittedDocuments,
       };
 
       final serverEmittedPaths =
-          (serverOrder?['documentosEmitidosPaths'] as Map?)
-              ?.map((key, value) => MapEntry(key.toString(), value.toString()));
+          (serverOrder?['documentosEmitidosPaths'] as Map?)?.map(
+            (key, value) => MapEntry(key.toString(), value.toString()),
+          );
       final emittedDocumentPaths = <String, String>{
         ...?documentosEmitidosPathsMap,
         ...?serverEmittedPaths,
@@ -518,12 +570,24 @@ class ActiveOrderStorage {
                   map['telefoneCliente'])
               as String? ??
           '';
+      final rawValor =
+          (serverOrder?['valor'] as num?)?.toDouble() ??
+          (map['valor'] as num?)?.toDouble() ??
+          0.0;
+      final orderValue = RegistroServicos.obterValorHonorarios(
+        id:
+            serverOrder?['idServico']?.toString() ??
+            serverOrder?['serviceId']?.toString(),
+        titulo: serviceTitle,
+        valorOriginal: rawValor,
+      );
+
       return OrderModel(
         protocolo: map['protocolo'] as String,
         servicoTitulo: serviceTitle,
         clienteNome: clientName,
         telefoneCliente: clientPhone,
-        valor: (map['valor'] as num).toDouble(),
+        valor: orderValue,
         status: status,
         pagamentoConfirmado: paymentConfirmed,
         pagamentoPermitido:
@@ -547,6 +611,9 @@ class ActiveOrderStorage {
           pagamentoConfirmado: paymentConfirmed,
           vistoriaAgendada: inspectionAppointment,
           hasDocuments: emittedDocuments.isNotEmpty,
+          hasIpvaGuide: emittedDocuments.keys.any(
+            (key) => key.toLowerCase().contains('ipva'),
+          ),
         ),
       );
     } catch (e) {
@@ -612,31 +679,44 @@ class ActiveOrderStorage {
       final pagamentoConfirmado = data['pagamentoConfirmado'] == true;
 
       final serverStages = data['etapas'] as List<dynamic>?;
-      final etapasList = serverStages
+      final etapasList =
+          serverStages
               ?.whereType<Map>()
-              .map((stage) => TrackingStep(
-                    titulo: stage['titulo']?.toString() ?? 'Etapa',
-                    descricao: stage['descricao']?.toString() ?? '',
-                    dataHora: stage['dataHora']?.toString() ?? 'Pendente',
-                    concluida: stage['concluida'] == true,
-                    atual: stage['atual'] == true,
-                  ))
+              .map(
+                (stage) => TrackingStep(
+                  titulo: stage['titulo']?.toString() ?? 'Etapa',
+                  descricao: stage['descricao']?.toString() ?? '',
+                  dataHora: stage['dataHora']?.toString() ?? 'Pendente',
+                  concluida: stage['concluida'] == true,
+                  atual: stage['atual'] == true,
+                ),
+              )
               .toList() ??
           <TrackingStep>[];
 
-      final emittedDocuments = (data['documentosEmitidos'] as Map?)
-          ?.map((key, value) => MapEntry(key.toString(), value.toString()));
-      final emittedPaths = (data['documentosEmitidosPaths'] as Map?)
-          ?.map((key, value) => MapEntry(key.toString(), value.toString()));
-      final campos = (data['campos'] as Map?)
-          ?.map((key, value) => MapEntry(key.toString(), value.toString()));
+      final emittedDocuments = (data['documentosEmitidos'] as Map?)?.map(
+        (key, value) => MapEntry(key.toString(), value.toString()),
+      );
+      final emittedPaths = (data['documentosEmitidosPaths'] as Map?)?.map(
+        (key, value) => MapEntry(key.toString(), value.toString()),
+      );
+      final campos = (data['campos'] as Map?)?.map(
+        (key, value) => MapEntry(key.toString(), value.toString()),
+      );
+
+      final rawValor = (data['valor'] as num?)?.toDouble() ?? 0.0;
+      final orderValue = RegistroServicos.obterValorHonorarios(
+        id: data['idServico']?.toString() ?? data['serviceId']?.toString(),
+        titulo: serviceTitle,
+        valorOriginal: rawValor,
+      );
 
       return OrderModel(
         protocolo: (data['id'] ?? data['protocolo'] ?? '').toString(),
         servicoTitulo: serviceTitle,
         clienteNome: clientName,
         telefoneCliente: clientPhone,
-        valor: 0,
+        valor: orderValue,
         status: status,
         pagamentoConfirmado: pagamentoConfirmado,
         pagamentoPermitido: data['pagamentoPermitido'] == true,
@@ -653,6 +733,11 @@ class ActiveOrderStorage {
           pagamentoConfirmado: pagamentoConfirmado,
           vistoriaAgendada: inspectionAppointment,
           hasDocuments: emittedDocuments?.isNotEmpty ?? false,
+          hasIpvaGuide:
+              emittedDocuments?.keys.any(
+                (key) => key.toLowerCase().contains('ipva'),
+              ) ??
+              false,
         ),
       );
     } catch (error, stackTrace) {

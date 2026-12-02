@@ -253,7 +253,7 @@ class _ServiceUploadScreenState extends State<ServiceUploadScreen> {
                 ),
                 subtitle: const Text(
                   'Escolha um arquivo PDF no seu celular/computador',
-                  style: TextStyle(color: Color(0xFF94A3B8), fontSize: 11),
+                  style: TextStyle(color: Color(0xFFCBD5E1), fontSize: 11),
                 ),
                 onTap: () {
                   Navigator.pop(bottomContext);
@@ -268,7 +268,7 @@ class _ServiceUploadScreenState extends State<ServiceUploadScreen> {
                 ),
                 subtitle: const Text(
                   'Tire uma foto nítida do documento',
-                  style: TextStyle(color: Color(0xFF94A3B8), fontSize: 11),
+                  style: TextStyle(color: Color(0xFFCBD5E1), fontSize: 11),
                 ),
                 onTap: () {
                   Navigator.pop(bottomContext);
@@ -286,7 +286,7 @@ class _ServiceUploadScreenState extends State<ServiceUploadScreen> {
                 ),
                 subtitle: const Text(
                   'Selecione uma imagem já salva',
-                  style: TextStyle(color: Color(0xFF94A3B8), fontSize: 11),
+                  style: TextStyle(color: Color(0xFFCBD5E1), fontSize: 11),
                 ),
                 onTap: () {
                   Navigator.pop(bottomContext);
@@ -635,7 +635,7 @@ class _ServiceUploadScreenState extends State<ServiceUploadScreen> {
                                   widget.servico.subtitulo,
                                   style: const TextStyle(
                                     fontSize: 12,
-                                    color: Color(0xFF94A3B8),
+                                    color: Color(0xFFFFFFFF),
                                   ),
                                 ),
                               ],
@@ -654,7 +654,7 @@ class _ServiceUploadScreenState extends State<ServiceUploadScreen> {
                           mainAxisAlignment: MainAxisAlignment.spaceBetween,
                           children: [
                             const Text(
-                              'Honorários Despachante:',
+                              'Honorários Despachante + Taxas:',
                               style: TextStyle(
                                 fontSize: 12,
                                 color: Color(0xFFCBD5E1),
@@ -675,8 +675,8 @@ class _ServiceUploadScreenState extends State<ServiceUploadScreen> {
                       Text(
                         widget.servico.orientacoes,
                         style: const TextStyle(
-                          fontSize: 11,
-                          color: Color(0xFF94A3B8),
+                          fontSize: 13,
+                          color: Color(0xFFFFFFFF),
                           fontStyle: FontStyle.italic,
                         ),
                       ),
@@ -702,7 +702,7 @@ class _ServiceUploadScreenState extends State<ServiceUploadScreen> {
                   decoration: const InputDecoration(
                     labelText: 'Nome Completo *',
                     labelStyle: TextStyle(
-                      color: Color(0xFF94A3B8),
+                      color: Color(0xFFCBD5E1),
                       fontSize: 12,
                     ),
                     filled: true,
@@ -731,7 +731,7 @@ class _ServiceUploadScreenState extends State<ServiceUploadScreen> {
                   decoration: const InputDecoration(
                     labelText: 'Telefone WhatsApp *',
                     labelStyle: TextStyle(
-                      color: Color(0xFF94A3B8),
+                      color: Color(0xFFCBD5E1),
                       fontSize: 12,
                     ),
                     filled: true,
@@ -763,7 +763,7 @@ class _ServiceUploadScreenState extends State<ServiceUploadScreen> {
                     decoration: const InputDecoration(
                       labelText: 'Placa do Veículo (Opcional)',
                       labelStyle: TextStyle(
-                        color: Color(0xFF94A3B8),
+                        color: Color(0xFFCBD5E1),
                         fontSize: 12,
                       ),
                       filled: true,
@@ -815,7 +815,7 @@ class _ServiceUploadScreenState extends State<ServiceUploadScreen> {
                     ),
                     subtitle: const Text(
                       'Ative para anexar o contrato social e as CNHs dos responsáveis.',
-                      style: TextStyle(color: Color(0xFF94A3B8), fontSize: 11),
+                      style: TextStyle(color: Color(0xFFCBD5E1), fontSize: 11),
                     ),
                     controlAffinity: ListTileControlAffinity.leading,
                     contentPadding: EdgeInsets.zero,
@@ -827,7 +827,7 @@ class _ServiceUploadScreenState extends State<ServiceUploadScreen> {
                       child: Text(
                         'Se houver mais de um responsável, reúna as CNHs em um único PDF ou anexe os arquivos extras abaixo.',
                         style: TextStyle(
-                          color: Color(0xFF94A3B8),
+                          color: Color(0xFFCBD5E1),
                           fontSize: 11,
                         ),
                       ),
@@ -846,7 +846,7 @@ class _ServiceUploadScreenState extends State<ServiceUploadScreen> {
                 const SizedBox(height: 4),
                 const Text(
                   'Envie os arquivos reais do seu celular/computador. Você poderá abrir o arquivo real a qualquer momento.',
-                  style: TextStyle(fontSize: 11, color: Color(0xFF94A3B8)),
+                  style: TextStyle(fontSize: 12, color: Color(0xFFB6C7DF)),
                 ),
                 const SizedBox(height: 12),
 
@@ -924,7 +924,7 @@ class _ServiceUploadScreenState extends State<ServiceUploadScreen> {
                             'Arquivo: ${docAnexado.fileName}',
                             style: const TextStyle(
                               fontSize: 11,
-                              color: Color(0xFF94A3B8),
+                              color: Color(0xFFCBD5E1),
                             ),
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
@@ -964,13 +964,13 @@ class _ServiceUploadScreenState extends State<ServiceUploadScreen> {
                                 icon: const Icon(
                                   Icons.sync,
                                   size: 14,
-                                  color: Color(0xFF94A3B8),
+                                  color: Color(0xFFCBD5E1),
                                 ),
                                 label: const Text(
                                   'Alterar',
                                   style: TextStyle(
                                     fontSize: 11,
-                                    color: Color(0xFF94A3B8),
+                                    color: Color(0xFFCBD5E1),
                                   ),
                                 ),
                                 style: OutlinedButton.styleFrom(

@@ -37,6 +37,12 @@ void main() {
       'nome': 'Cliente Teste',
       'valor': 380,
       'descricao': 'Transferência de veículo',
+      'back_urls': {
+        'success': 'https://aplicativo-despachante-online.firebaseapp.com/pagamento_sucesso',
+        'failure': 'https://aplicativo-despachante-online.firebaseapp.com/pagamento_falha',
+        'pending': 'https://aplicativo-despachante-online.firebaseapp.com/pagamento_pendente',
+      },
+      'auto_return': 'approved',
     });
     expect(checkout.id, 42);
     expect(checkout.checkoutUrl, 'https://www.mercadopago.com/checkout/42');

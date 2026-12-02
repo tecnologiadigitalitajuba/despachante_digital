@@ -67,7 +67,7 @@ class PixDialog extends StatelessWidget {
             const Text(
               'Escaneie o QR Code acima com o app do seu banco ou use a chave Pix abaixo:',
               textAlign: TextAlign.center,
-              style: TextStyle(fontSize: 12, color: Color(0xFF94A3B8)),
+              style: TextStyle(fontSize: 12, color: Color(0xFFCBD5E1)),
             ),
             const SizedBox(height: 12),
             Container(
@@ -102,7 +102,7 @@ class PixDialog extends StatelessWidget {
       actions: [
         TextButton(
           onPressed: () => Navigator.pop(context),
-          child: const Text('Fechar', style: TextStyle(color: Color(0xFF94A3B8))),
+          child: const Text('Fechar', style: TextStyle(color: Color(0xFFCBD5E1))),
         ),
         OutlinedButton.icon(
           onPressed: () async {

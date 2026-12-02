@@ -73,3 +73,31 @@ test("does not notify for unchanged or empty notes", () => {
     null,
   );
 });
+
+test("notifies when vistoria is rescheduled", () => {
+  assert.deepEqual(
+    createProcessNotification(
+      { vistoriaAgendada: "10/11/2026 às 10:00" },
+      { vistoriaAgendada: "12/11/2026 às 14:00" },
+    ),
+    {
+      type: "vistoria_rescheduled",
+      title: "Vistoria alterada",
+      body: "A data e horário da vistoria foram alterados para 12/11/2026 às 14:00.",
+    },
+  );
+});
+
+test("notifies when placa is rescheduled", () => {
+  assert.deepEqual(
+    createProcessNotification(
+      { placaAgendada: "10/11/2026 às 10:00" },
+      { placaAgendada: "15/11/2026 às 15:00" },
+    ),
+    {
+      type: "placa_rescheduled",
+      title: "Instalação de placa alterada",
+      body: "A data e horário da instalação da placa foram alterados para 15/11/2026 às 15:00.",
+    },
+  );
+});

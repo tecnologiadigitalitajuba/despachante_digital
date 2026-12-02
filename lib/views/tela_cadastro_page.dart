@@ -1,9 +1,12 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/services.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 
 import '../services/social_auth_service.dart';
 import '../utils/input_formatters.dart';
+import 'tela_dashboard_principal.dart';
 
 class TelaCadastroPage extends StatefulWidget {
   const TelaCadastroPage({super.key});
@@ -84,17 +87,17 @@ class _TelaCadastroPageState extends State<TelaCadastroPage> {
             'criadoEm': FieldValue.serverTimestamp(),
           });
       if (!mounted) return;
-      final navigator = Navigator.of(context);
-      navigator.pop();
-      navigator.pop();
+      Navigator.of(context).pushAndRemoveUntil(
+        MaterialPageRoute(builder: (_) => const TelaDashboardPrincipal()),
+        (route) => false,
+      );
     } on FirebaseAuthException catch (error) {
       if (!mounted) return;
       final message = switch (error.code) {
         'email-already-in-use' => 'Este e-mail já possui uma conta.',
         'weak-password' => 'Escolha uma senha mais forte.',
         'operation-not-allowed' => 'Cadastro por e-mail/senha está desativado no Firebase Authentication.',
-        'unauthorized-domain' =>
-          'Este domínio Web não está autorizado no Firebase Authentication.',
+        'unauthorized-domain' => 'Autorize tecnologiadigitalitajuba.github.io em Firebase Authentication > Settings > Authorized domains.',
         'network-request-failed' =>
           'Sem conexão. Verifique sua internet e tente novamente.',
         _ => 'Falha ao criar a conta (Firebase Auth: ${error.code}).',
@@ -140,9 +143,10 @@ class _TelaCadastroPageState extends State<TelaCadastroPage> {
         await _socialAuthService.signInWithFacebook();
       }
       if (!mounted) return;
-      final navigator = Navigator.of(context);
-      navigator.pop();
-      navigator.pop();
+      Navigator.of(context).pushAndRemoveUntil(
+        MaterialPageRoute(builder: (_) => const TelaDashboardPrincipal()),
+        (route) => false,
+      );
     } on FirebaseAuthException catch (error) {
       if (!mounted) return;
       final message = switch (error.code) {
@@ -169,6 +173,17 @@ class _TelaCadastroPageState extends State<TelaCadastroPage> {
           content: Text(
             'Falha ao continuar com $provedor (Firebase ${error.code}).',
           ),
+          backgroundColor: const Color(0xFFEF4444),
+        ),
+      );
+    } on PlatformException catch (error) {
+      if (!mounted) return;
+      final message = provedor == 'Google' && error.code == 'sign_in_failed'
+          ? 'Falha no Google. Confira se o provedor está ativado no Firebase e se a impressão digital SHA-1/SHA-256 deste app foi cadastrada.'
+          : 'Falha ao continuar com $provedor (código: ${error.code}).';
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(message),
           backgroundColor: const Color(0xFFEF4444),
         ),
       );
@@ -264,7 +279,7 @@ class _TelaCadastroPageState extends State<TelaCadastroPage> {
                 const SizedBox(height: 6),
                 const Text(
                   'Preencha seus dados para acessar o portal',
-                  style: TextStyle(fontSize: 13, color: Color(0xFF94A3B8)),
+                  style: TextStyle(fontSize: 13, color: Color(0xFFCBD5E1)),
                 ),
                 const SizedBox(height: 28),
 
@@ -276,7 +291,7 @@ class _TelaCadastroPageState extends State<TelaCadastroPage> {
                     labelText: 'Nome Completo',
                     labelStyle: const TextStyle(
                       fontSize: 13,
-                      color: Color(0xFF94A3B8),
+                      color: Color(0xFFCBD5E1),
                     ),
                     prefixIcon: const Icon(
                       Icons.person_outline,
@@ -315,7 +330,7 @@ class _TelaCadastroPageState extends State<TelaCadastroPage> {
                     labelText: 'E-mail',
                     labelStyle: const TextStyle(
                       fontSize: 13,
-                      color: Color(0xFF94A3B8),
+                      color: Color(0xFFCBD5E1),
                     ),
                     prefixIcon: const Icon(
                       Icons.email_outlined,
@@ -353,7 +368,7 @@ class _TelaCadastroPageState extends State<TelaCadastroPage> {
                     labelText: 'Senha (mínimo 6 caracteres)',
                     labelStyle: const TextStyle(
                       fontSize: 13,
-                      color: Color(0xFF94A3B8),
+                      color: Color(0xFFCBD5E1),
                     ),
                     prefixIcon: const Icon(
                       Icons.lock_outline,
@@ -365,7 +380,7 @@ class _TelaCadastroPageState extends State<TelaCadastroPage> {
                         _obscurePassword
                             ? Icons.visibility_outlined
                             : Icons.visibility_off_outlined,
-                        color: const Color(0xFF94A3B8),
+                        color: const Color(0xFFCBD5E1),
                         size: 20,
                       ),
                       onPressed: () =>
@@ -448,43 +463,45 @@ class _TelaCadastroPageState extends State<TelaCadastroPage> {
                   ),
                 ),
                 const SizedBox(height: 10),
-                SizedBox(
-                  width: double.infinity,
-                  height: 48,
-                  child: OutlinedButton.icon(
-                    onPressed: _isLoading
-                        ? null
-                        : () => _cadastrarComProvedor('Apple'),
-                    icon: const Icon(Icons.apple, size: 22),
-                    label: const Text('Continuar com Apple'),
-                    style: OutlinedButton.styleFrom(
-                      foregroundColor: Colors.white,
-                      side: const BorderSide(color: Color(0xFF334155)),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(12),
+                if (!kIsWeb) ...[
+                  SizedBox(
+                    width: double.infinity,
+                    height: 48,
+                    child: OutlinedButton.icon(
+                      onPressed: _isLoading
+                          ? null
+                          : () => _cadastrarComProvedor('Apple'),
+                      icon: const Icon(Icons.apple, size: 22),
+                      label: const Text('Continuar com Apple'),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: Colors.white,
+                        side: const BorderSide(color: Color(0xFF334155)),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12),
+                        ),
                       ),
                     ),
                   ),
-                ),
-                const SizedBox(height: 10),
-                SizedBox(
-                  width: double.infinity,
-                  height: 48,
-                  child: OutlinedButton.icon(
-                    onPressed: _isLoading
-                        ? null
-                        : () => _cadastrarComProvedor('Facebook'),
-                    icon: const Icon(Icons.facebook, size: 20),
-                    label: const Text('Continuar com Facebook'),
-                    style: OutlinedButton.styleFrom(
-                      foregroundColor: Colors.white,
-                      side: const BorderSide(color: Color(0xFF334155)),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(12),
+                  const SizedBox(height: 10),
+                  SizedBox(
+                    width: double.infinity,
+                    height: 48,
+                    child: OutlinedButton.icon(
+                      onPressed: _isLoading
+                          ? null
+                          : () => _cadastrarComProvedor('Facebook'),
+                      icon: const Icon(Icons.facebook, size: 20),
+                      label: const Text('Continuar com Facebook'),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: Colors.white,
+                        side: const BorderSide(color: Color(0xFF334155)),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12),
+                        ),
                       ),
                     ),
                   ),
-                ),
+                ],
               ],
             ),
           ),

@@ -69,11 +69,14 @@ Service ID return URL in Apple Developer. The iOS App ID also needs the Sign in
 with Apple capability enabled and its provisioning profile regenerated.
 Configure the other OAuth client credentials in Firebase and add the Firebase
 OAuth redirect URI to the Facebook Login product settings.
-Google sign-in on Android also requires the release signing certificate SHA-1
-and SHA-256 fingerprints to be registered in Firebase; download the updated
-`google-services.json` afterward. Deploy the `claimServiceRequest` callable
-with the other Functions. Provider sign-in and SMS verification require these
-project-specific settings before production use.
+Google sign-in requires the Google provider enabled in Firebase Authentication.
+For Android, register the SHA-1 and SHA-256 fingerprints for each signing key
+in Firebase Project settings > Your apps > Android app, then download the
+updated `google-services.json`. Use `cd android; .\gradlew.bat signingReport`
+to view local build fingerprints; add the release key fingerprint too when
+using a separately signed release APK. Deploy the `claimServiceRequest`
+callable with the other Functions. Provider sign-in and SMS verification
+require these project-specific settings before production use.
 
 The app sends a Firebase ID token to the Mercado Pago API when creating a
 checkout. The separately hosted API must verify that token with the Firebase
@@ -129,10 +132,14 @@ data.
 The client app registers for Firebase Cloud Messaging after opening an active
 order. Firestore updates that add a new pending note or finalize the process
 send a push notification; while the app is open, the update appears as an
-in-app banner. Deploy the same Functions command above and configure FCM for
-each target platform. Clients must grant notification permission. Firestore
-rules must restrict who can write `clientFcmTokens` and update process status;
-do not enable unrestricted client writes in production.
+in-app banner. For web push, copy the public VAPID key from Firebase Console >
+Project settings > Cloud Messaging > Web Push certificates into the GitHub
+Actions variable `FCM_VAPID_KEY`. For a local web build, pass it with
+`--dart-define=FCM_VAPID_KEY=YOUR_PUBLIC_VAPID_KEY`. Deploy the same Functions
+command above and configure FCM for each target platform. Clients must grant
+notification permission. Firestore rules must restrict who can write
+`clientFcmTokens` and update process status; do not enable unrestricted client
+writes in production.
 
 Run with `flutter run` on an Android or iOS device. The native OCR is not
 available in the desktop/web builds.

@@ -33,9 +33,15 @@ jobs:
           cache: true
 
       - name: Build web app
+        env:
+          FCM_VAPID_KEY: ${{ vars.FCM_VAPID_KEY }}
         run: |
+          if [ -z "$FCM_VAPID_KEY" ]; then
+            echo "::error::Configure a variável FCM_VAPID_KEY nas variáveis do repositório."
+            exit 1
+          fi
           flutter pub get
-          flutter build web --release --base-href /despachante_digital/
+          flutter build web --release --base-href /despachante_digital/ --dart-define=FCM_VAPID_KEY="$FCM_VAPID_KEY"
 
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v3

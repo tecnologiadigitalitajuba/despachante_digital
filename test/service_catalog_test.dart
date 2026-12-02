@@ -1,6 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:aprendizado_flutter/models/catalogo_servicos.dart';
+import 'package:aprendizado_flutter/models/services/emplacamento_moto_service.dart';
 import 'package:aprendizado_flutter/models/services/emplacamento_pf_service.dart';
 import 'package:aprendizado_flutter/models/services/transferencia_veiculo_service.dart';
 
@@ -11,6 +12,7 @@ void main() {
       containsAll([
         'transfer',
         'first_registration',
+        '1_emplacamento_moto',
         'crlv',
         'crv_copy',
         'ipva',
@@ -76,5 +78,18 @@ void main() {
     expect(service.documentosPendentes({'CNH do Comprador'}), [
       'ATPV-e / CRV Assinado',
     ]);
+  });
+
+  test('Emplacamento moto requires moto invoice and CNH', () {
+    final service = const EmplacamentoMotoService();
+    expect(service.id, '1_emplacamento_moto');
+    expect(service.documentosExigidos, [
+      'Nota Fiscal da Moto (DANFE)',
+      'CNH do Proprietário (CPF)',
+    ]);
+    expect(
+      service.documentosPendentes({service.documentosExigidos.first}),
+      ['CNH do Proprietário (CPF)'],
+    );
   });
 }

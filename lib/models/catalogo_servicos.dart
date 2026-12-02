@@ -38,6 +38,10 @@ class DefinicaoServico {
       'Nota fiscal do veículo',
       'CNH do Proprietário (CPF)',
     },
+    '1_emplacamento_moto' => const {
+      'Nota Fiscal da Moto (DANFE)',
+      'CNH do Proprietário (CPF)',
+    },
     _ => const {},
   };
 
@@ -66,7 +70,7 @@ class DefinicaoServico {
           'saleDate',
         },
       'transfer' => const {'plate', 'renavam', 'chassis'},
-      'first_registration'
+      'first_registration' || '1_emplacamento_moto'
           when normalizedDocumentType.contains('NOTA FISCAL') =>
         const {
           'chassis',
@@ -75,7 +79,7 @@ class DefinicaoServico {
           'ownerName',
           'ownerCpf',
         },
-      'first_registration' => const {'chassis', 'engineNumber'},
+      'first_registration' || '1_emplacamento_moto' => const {'chassis', 'engineNumber'},
       'crlv' ||
       'crv_copy' ||
       'ipva' ||
@@ -160,6 +164,49 @@ const catalogoServicos = <DefinicaoServico>[
     title: '1º emplacamento',
     documentTypes: [
       'Nota fiscal do veículo',
+      'CNH do Proprietário (CPF)',
+      'CRLV / documento do veículo',
+      'Outro documento',
+    ],
+    fields: [
+      DefinicaoCampoSolicitacao(
+        key: 'chassis',
+        label: 'Chassi',
+        required: true,
+        ocrKey: 'chassis',
+      ),
+      DefinicaoCampoSolicitacao(
+        key: 'engineNumber',
+        label: 'Número do motor',
+        required: false,
+        ocrKey: 'engineNumber',
+      ),
+      DefinicaoCampoSolicitacao(
+        key: 'invoiceNumber',
+        label: 'Número da nota fiscal',
+        required: false,
+        ocrKey: 'invoiceNumber',
+      ),
+      DefinicaoCampoSolicitacao(
+        key: 'ownerName',
+        label: 'Nome do proprietário',
+        required: true,
+        ocrKey: 'ownerName',
+      ),
+      DefinicaoCampoSolicitacao(
+        key: 'ownerCpf',
+        label: 'CPF do proprietário',
+        required: true,
+        keyboardType: 'number',
+        ocrKey: 'ownerCpf',
+      ),
+    ],
+  ),
+  DefinicaoServico(
+    id: '1_emplacamento_moto',
+    title: '1º emplacamento moto',
+    documentTypes: [
+      'Nota Fiscal da Moto (DANFE)',
       'CNH do Proprietário (CPF)',
       'CRLV / documento do veículo',
       'Outro documento',

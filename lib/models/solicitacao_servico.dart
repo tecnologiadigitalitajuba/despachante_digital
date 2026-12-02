@@ -51,6 +51,9 @@ class SolicitacaoServico {
     required this.criadoEm,
     required this.campos,
     required this.anexos,
+    this.status = 'Aguardando Análise dos Documentos',
+    this.vistoriaAgendada,
+    this.placaAgendada,
   });
 
   final String id;
@@ -61,6 +64,9 @@ class SolicitacaoServico {
   final DateTime criadoEm;
   final Map<String, String> campos;
   final List<AnexoSolicitacaoServico> anexos;
+  final String status;
+  final String? vistoriaAgendada;
+  final String? placaAgendada;
 
   // Getters de compatibilidade
   String get serviceId => idServico;
@@ -78,6 +84,9 @@ class SolicitacaoServico {
     'nomeCliente': nomeCliente,
     'telefoneCliente': telefoneCliente,
     'criadoEm': criadoEm.toIso8601String(),
+    'status': status,
+    if (vistoriaAgendada != null) 'vistoriaAgendada': vistoriaAgendada,
+    if (placaAgendada != null) 'placaAgendada': placaAgendada,
     'campos': campos,
     'anexos': anexos.map((anexo) => anexo.toJson()).toList(),
     'serviceId': idServico,
@@ -132,6 +141,10 @@ class SolicitacaoServico {
       nomeCliente: nomeCliente,
       telefoneCliente: telefoneCliente,
       criadoEm: _parseDate(json['criadoEm'] ?? json['createdAt']),
+      status: (json['status'] ?? 'Aguardando Análise dos Documentos')
+          .toString(),
+      vistoriaAgendada: json['vistoriaAgendada']?.toString(),
+      placaAgendada: json['placaAgendada']?.toString(),
       campos: fields,
       anexos: attachmentItems
           .map(

@@ -15,8 +15,13 @@ void main() {
 
     await tester.pumpWidget(const AutoDespachanteApp());
 
-    expect(find.text('AutoDespachante MG'), findsOneWidget);
-    expect(find.text('Escolha um serviço'), findsOneWidget);
+    expect(find.text('AutoDespachante MG'), findsAtLeast(1));
+    expect(find.text('Serviços Principais'), findsOneWidget);
+    expect(find.text('Escolher Serviço'), findsAtLeast(1));
+    expect(find.text('1º Emplacamento Carro — Pessoa Física'), findsOneWidget);
+    expect(find.text('1º Emplacamento Moto'), findsOneWidget);
+    expect(find.text('1º Emplacamento Carro — Pessoa Jurídica'), findsOneWidget);
+    expect(find.text('Transferência de Propriedade'), findsOneWidget);
   });
 
   testWidgets('Transfer request form fits a phone screen', (

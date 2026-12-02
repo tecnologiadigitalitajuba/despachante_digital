@@ -25,6 +25,7 @@ dependencies:
   firebase_messaging: ^17.1.0
   http: ^1.6.0
   cloud_functions: ^7.1.0
+  google_sign_in: ^6.2.2
 
 dev_dependencies:
   flutter_test:

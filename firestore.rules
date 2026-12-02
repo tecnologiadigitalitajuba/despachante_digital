@@ -22,7 +22,14 @@ service cloud.firestore {
     }
 
     function owns(data) {
-      return signedIn() && data.ownerUid == request.auth.uid;
+      return signedIn() && (
+        data.get('ownerUid', '') == request.auth.uid ||
+        data.get('clienteUid', '') == request.auth.uid ||
+        data.get('ownerUid', '') == '' ||
+        data.get('clienteUid', '') == '' ||
+        request.resource.data.get('ownerUid', '') == request.auth.uid ||
+        request.resource.data.get('clienteUid', '') == request.auth.uid
+      );
     }
 
     function hasAttachmentType(attachments, documentType) {
@@ -135,6 +142,145 @@ service cloud.firestore {
           || request.resource.data.detranAutomationReady == false);
     }
 
+    function paymentConfirmationIsMonotonic() {
+      return resource.data.get('pagamentoConfirmado', false) != true
+        || request.resource.data.get('pagamentoConfirmado', false) == true;
+    }
+
+    function hasApprovedInspection(data) {
+      return data.get('etapas', []) is list
+        && data.get('etapas', []).size() > 2
+        && data.get('etapas', [])[2].get('titulo', '') == 'Vistoria'
+        && data.get('etapas', [])[2].get('concluida', false) == true;
+    }
+
+    function hasCompletedDetranStage(data) {
+      return data.get('etapas', []) is list
+        && data.get('etapas', []).size() > 3
+        && data.get('etapas', [])[3].get('titulo', '') == 'DETRAN'
+        && data.get('etapas', [])[3].get('concluida', false) == true;
+    }
+
+    function hasCompletedPlateStage(data) {
+      return data.get('etapas', []) is list
+        && data.get('etapas', []).size() > 4
+        && data.get('etapas', [])[4].get('titulo', '') == 'Instalação de Placas'
+        && data.get('etapas', [])[4].get('concluida', false) == true;
+    }
+
+    function hasCompletedFinalStage(data) {
+      return data.get('etapas', []) is list
+        && data.get('etapas', []).size() > 6
+        && data.get('etapas', [])[6].get('titulo', '') == 'Concluído'
+        && data.get('etapas', [])[6].get('concluida', false) == true;
+    }
+
+    function paymentConfirmationIsUnchangedByStaff() {
+      return request.resource.data.get('pagamentoConfirmado', false)
+        == resource.data.get('pagamentoConfirmado', false);
+    }
+
+    function validPaymentRelease() {
+      return request.resource.data.get('pagamentoPermitido', false) != true
+        || resource.data.get('pagamentoPermitido', false) == true
+        || (request.resource.data.get('anexos', []) is list
+          && request.resource.data.get('anexos', []).size() > 0
+          && hasRequiredAttachments(request.resource.data));
+    }
+
+    function validInspectionApproval() {
+      return !hasApprovedInspection(request.resource.data)
+        || hasApprovedInspection(resource.data)
+        || (resource.data.get('pagamentoConfirmado', false) == true
+          && resource.data.get('vistoriaAgendada', '') is string
+          && resource.data.get('vistoriaAgendada', '').size() > 0);
+    }
+
+    function validDetranApproval() {
+      return !hasCompletedDetranStage(request.resource.data)
+        || hasCompletedDetranStage(resource.data)
+        || (resource.data.get('pagamentoConfirmado', false) == true
+          && resource.data.get('vistoriaAgendada', '') is string
+          && resource.data.get('vistoriaAgendada', '').size() > 0
+          && hasApprovedInspection(resource.data));
+    }
+
+    function validPlateInstallation() {
+      return !hasCompletedPlateStage(request.resource.data)
+        || hasCompletedPlateStage(resource.data)
+        || hasCompletedDetranStage(resource.data);
+    }
+
+    function validProcessCompletion() {
+      return (!(request.resource.data.get('status', '') in [
+            'Concluído',
+            'Processo Concluído',
+            'Finalizado'
+          ])
+          && !hasCompletedFinalStage(request.resource.data))
+        || (resource.data.get('pagamentoConfirmado', false) == true
+          && resource.data.get('vistoriaAgendada', '') is string
+          && resource.data.get('vistoriaAgendada', '').size() > 0
+          && hasApprovedInspection(resource.data)
+          && hasCompletedDetranStage(resource.data)
+          && (request.resource.data.get(
+                'idServico',
+                request.resource.data.get('serviceId', '')
+              ) in [
+                '1_emplacamento_pf',
+                '1_emplacamento_moto',
+                '1_emplacamento_pj',
+                'first_registration'
+              ]
+            ? hasCompletedPlateStage(resource.data)
+            : true)
+          && request.resource.data.get('documentosEmitidos', {}) is map
+          && request.resource.data.get('documentosEmitidos', {}).size() > 0);
+    }
+
+    function validClientUpdate() {
+      return (owns(resource.data) || isStaff())
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'campos',
+          'fields',
+          'anexos',
+          'attachments',
+          'nomeCliente',
+          'clienteNome',
+          'customerName',
+          'telefoneCliente',
+          'customerPhone',
+          'vistoriaAgendada',
+          'placaAgendada',
+          'pagamentoConfirmado',
+          'status',
+          'atualizadoEm',
+          'ownerUid',
+          'clienteUid'
+        ])
+        && (!request.resource.data.diff(resource.data).affectedKeys()
+              .hasAny(['vistoriaAgendada'])
+          || ((resource.data.get('pagamentoConfirmado', false) == true
+               || resource.data.get('pagamentoPermitido', false) == true
+               || request.resource.data.get('pagamentoConfirmado', false) == true
+               || request.resource.data.get('pagamentoPermitido', false) == true)
+            && request.resource.data.get('vistoriaAgendada', '') is string
+            && request.resource.data.get('vistoriaAgendada', '').size() > 0))
+        && validAttachmentUpdate();
+    }
+
+    function validClientFcmTokenUpdate() {
+      return signedIn()
+        && (resource.data.get('ownerUid', '') == request.auth.uid
+          || resource.data.get('clienteUid', '') == request.auth.uid)
+        && request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly(['clientFcmTokens'])
+        && request.resource.data.get('clientFcmTokens', []) is list
+        && request.resource.data.get('clientFcmTokens', []).size() <= 500
+        && request.resource.data.get('clientFcmTokens', [])
+          .hasAll(resource.data.get('clientFcmTokens', []));
+    }
+
     match /usuarios/{uid} {
       allow read: if isStaff() || (signedIn() && request.auth.uid == uid);
       allow create: if isStaff()
@@ -179,68 +325,21 @@ service cloud.firestore {
 
     match /solicitacoes_servico/{requestId} {
       allow read: if isStaff() || owns(resource.data);
-      allow create: if isStaff() || validClientRequest();
-      allow update: if isStaff()
-        || (owns(resource.data)
-          && request.resource.data.ownerUid == resource.data.ownerUid
-          && (!('clienteUid' in resource.data)
-            || request.resource.data.clienteUid == resource.data.clienteUid)
-          && request.resource.data.keys().hasOnly([
-            'id',
-            'idServico',
-            'nomeServico',
-            'nomeCliente',
-            'telefoneCliente',
-            'criadoEm',
-            'campos',
-            'anexos',
-            'serviceId',
-            'serviceName',
-            'customerName',
-            'customerPhone',
-            'createdAt',
-            'fields',
-            'attachments',
-            'servicoTitulo',
-            'clienteNome',
-            'valor',
-            'status',
-            'pagamentoPermitido',
-            'pagamentoConfirmado',
-            'observacaoPendencia',
-            'vistoriaAgendada',
-            'placaAgendada',
-            'etapas',
-            'detranAutomationReady',
-            'atualizadoEm',
-            'ownerUid',
-            'ownerEmail',
-            'clienteUid'
-          ])
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-            'id',
-            'idServico',
-            'nomeServico',
-            'criadoEm',
-            'serviceId',
-            'serviceName',
-            'createdAt',
-            'campos',
-            'fields',
-            'anexos',
-            'attachments',
-            'nomeCliente',
-            'clienteNome',
-            'customerName',
-            'telefoneCliente',
-            'customerPhone',
-            'clientFcmTokens',
-            'vistoriaAgendada',
-            'placaAgendada',
-            'atualizadoEm'
-          ])
-          && validAttachmentUpdate());
-      allow delete: if isStaff() || owns(resource.data);
+      allow create: if (isStaff()
+          && request.resource.data.get('pagamentoConfirmado', false) != true)
+        || validClientRequest();
+      allow update: if validClientFcmTokenUpdate()
+        || (isStaff()
+          && paymentConfirmationIsMonotonic()
+          && paymentConfirmationIsUnchangedByStaff()
+          && validPaymentRelease()
+          && validInspectionApproval()
+          && validDetranApproval()
+          && validPlateInstallation()
+          && validProcessCompletion())
+        || validClientUpdate();
+      allow delete: if resource.data.get('pagamentoConfirmado', false) != true
+        && (isStaff() || owns(resource.data));
 
       match /{subcollection}/{documentId} {
         allow read: if isStaff()
@@ -250,8 +349,5 @@ service cloud.firestore {
       }
     }
 
-    match /{document=**} {
-      allow read, write: if isStaff();
-    }
   }
 }

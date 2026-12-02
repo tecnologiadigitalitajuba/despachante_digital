@@ -83,15 +83,18 @@ class _CartaoCreditoDialogState extends State<CartaoCreditoDialog> {
                 ),
                 Text(
                   'Pagamento seguro e parcelado',
-                  style: TextStyle(fontSize: 11, color: Color(0xFF94A3B8)),
+                  style: TextStyle(fontSize: 11, color: Color(0xFFCBD5E1)),
                 ),
               ],
             ),
           ),
         ],
       ),
-      content: SizedBox(
-        width: 380,
+      content: ConstrainedBox(
+        constraints: BoxConstraints(
+          maxWidth: 440,
+          maxHeight: MediaQuery.of(context).size.height * 0.75,
+        ),
         child: SingleChildScrollView(
           child: Form(
             key: _formKey,
@@ -113,7 +116,7 @@ class _CartaoCreditoDialogState extends State<CartaoCreditoDialog> {
                     children: [
                       const Text(
                         'Total a pagar:',
-                        style: TextStyle(fontSize: 12, color: Color(0xFF94A3B8)),
+                        style: TextStyle(fontSize: 12, color: Color(0xFFCBD5E1)),
                       ),
                       Text(
                         'R\$ $valorFormatado',
@@ -135,7 +138,7 @@ class _CartaoCreditoDialogState extends State<CartaoCreditoDialog> {
                   style: const TextStyle(fontSize: 13, color: Colors.white, fontFamily: 'monospace'),
                   decoration: InputDecoration(
                     labelText: 'Número do Cartão',
-                    labelStyle: const TextStyle(fontSize: 12, color: Color(0xFF94A3B8)),
+                    labelStyle: const TextStyle(fontSize: 12, color: Color(0xFFCBD5E1)),
                     hintText: '0000 0000 0000 0000',
                     hintStyle: const TextStyle(fontSize: 11, color: Color(0xFF64748B)),
                     prefixIcon: const Icon(Icons.payment, size: 18, color: Color(0xFF60A5FA)),
@@ -167,7 +170,7 @@ class _CartaoCreditoDialogState extends State<CartaoCreditoDialog> {
                   style: const TextStyle(fontSize: 13, color: Colors.white),
                   decoration: InputDecoration(
                     labelText: 'Nome Impresso no Cartão',
-                    labelStyle: const TextStyle(fontSize: 12, color: Color(0xFF94A3B8)),
+                    labelStyle: const TextStyle(fontSize: 12, color: Color(0xFFCBD5E1)),
                     hintText: 'EX: CARLOS E SILVA',
                     hintStyle: const TextStyle(fontSize: 11, color: Color(0xFF64748B)),
                     filled: true,
@@ -201,7 +204,7 @@ class _CartaoCreditoDialogState extends State<CartaoCreditoDialog> {
                         style: const TextStyle(fontSize: 13, color: Colors.white, fontFamily: 'monospace'),
                         decoration: InputDecoration(
                           labelText: 'Validade (MM/AA)',
-                          labelStyle: const TextStyle(fontSize: 11, color: Color(0xFF94A3B8)),
+                          labelStyle: const TextStyle(fontSize: 11, color: Color(0xFFCBD5E1)),
                           hintText: '12/28',
                           hintStyle: const TextStyle(fontSize: 11, color: Color(0xFF64748B)),
                           filled: true,
@@ -233,7 +236,7 @@ class _CartaoCreditoDialogState extends State<CartaoCreditoDialog> {
                         style: const TextStyle(fontSize: 13, color: Colors.white, fontFamily: 'monospace'),
                         decoration: InputDecoration(
                           labelText: 'CVV (Cód. Segurança)',
-                          labelStyle: const TextStyle(fontSize: 11, color: Color(0xFF94A3B8)),
+                          labelStyle: const TextStyle(fontSize: 11, color: Color(0xFFCBD5E1)),
                           hintText: '123',
                           hintStyle: const TextStyle(fontSize: 11, color: Color(0xFF64748B)),
                           filled: true,
@@ -261,7 +264,7 @@ class _CartaoCreditoDialogState extends State<CartaoCreditoDialog> {
                 const SizedBox(height: 12),
 
                 // Opções de Parcelamento
-                const Text('Opções de Parcelamento:', style: TextStyle(fontSize: 12, color: Color(0xFF94A3B8))),
+                const Text('Opções de Parcelamento:', style: TextStyle(fontSize: 12, color: Color(0xFFCBD5E1))),
                 const SizedBox(height: 4),
                 Container(
                   padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
@@ -297,7 +300,7 @@ class _CartaoCreditoDialogState extends State<CartaoCreditoDialog> {
       actions: [
         TextButton(
           onPressed: _isProcessing ? null : () => Navigator.pop(context),
-          child: const Text('Cancelar', style: TextStyle(color: Color(0xFF94A3B8))),
+          child: const Text('Cancelar', style: TextStyle(color: Color(0xFFCBD5E1))),
         ),
         ElevatedButton(
           onPressed: _isProcessing ? null : _processarPagamento,

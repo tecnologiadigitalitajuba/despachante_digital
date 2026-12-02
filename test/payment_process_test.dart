@@ -73,24 +73,25 @@ void main() {
     expect(find.text('Pagar com Mercado Pago'), findsNothing);
   });
 
-  testWidgets('does not trust a locally cached paid status', (
+  testWidgets('keeps payment confirmed after a later pending gateway status', (
     WidgetTester tester,
   ) async {
     SharedPreferences.setMockInitialValues({});
     await tester.pumpWidget(
       MaterialApp(
         home: TelaAcompanhamentoProcesso(
-          pedido: createOrder(pagamentoConfirmado: true),
-          statusCobrancaStream: Stream.value(
-            const StatusCobranca(status: 'PENDING'),
-          ),
+          pedido: createOrder(),
+          statusCobrancaStream: Stream.fromIterable(const [
+            StatusCobranca(status: 'APPROVED'),
+            StatusCobranca(status: 'PENDING'),
+          ]),
         ),
       ),
     );
     await tester.pumpAndSettle();
 
-    expect(find.text('Pagamento pendente'), findsOneWidget);
-    expect(find.text('Pagar com Mercado Pago'), findsOneWidget);
+    expect(find.text('Honorários pagos'), findsOneWidget);
+    expect(find.text('Pagar com Mercado Pago'), findsNothing);
   });
 
   testWidgets(
@@ -397,4 +398,95 @@ void main() {
     expect(restored?.etapas[6].concluida, isFalse);
     expect(restored?.etapas[6].atual, isTrue);
   });
+
+  test(
+    'keeps first registration open while the IPVA guide is pending',
+    () async {
+      SharedPreferences.setMockInitialValues({});
+      await ActiveOrderStorage.saveActiveOrder(
+        createOrder(
+          servicoTitulo: '1º Emplacamento (Pessoa Física)',
+          status: 'CRLV Emitido - Guia IPVA pendente',
+          documentosEmitidos: const {
+            'CRLV-e / Documento Oficial (PDF)': 'crlv.pdf',
+          },
+        ),
+      );
+
+      final restored = await ActiveOrderStorage.getActiveOrder();
+      final ipva = restored!.etapas.firstWhere(
+        (stage) => stage.titulo == 'Guia de IPVA',
+      );
+      final completed = restored.etapas.firstWhere(
+        (stage) => stage.titulo == 'Concluído',
+      );
+
+      expect(ipva.concluida, isFalse);
+      expect(ipva.atual, isTrue);
+      expect(completed.concluida, isFalse);
+    },
+  );
+
+  test(
+    'marks the IPVA guide sent without auto-completing the process',
+    () async {
+      SharedPreferences.setMockInitialValues({});
+      await ActiveOrderStorage.saveActiveOrder(
+        createOrder(
+          servicoTitulo: '1º Emplacamento (Pessoa Física)',
+          status: 'CRLV Emitido - Aguardando Conclusão',
+          documentosEmitidos: const {
+            'CRLV-e / Documento Oficial (PDF)': 'crlv.pdf',
+            'Guia de IPVA (1º Emplacamento PDF)': 'ipva.pdf',
+          },
+        ),
+      );
+
+      final restored = await ActiveOrderStorage.getActiveOrder();
+      final ipva = restored!.etapas.firstWhere(
+        (stage) => stage.titulo == 'Guia de IPVA',
+      );
+      final completed = restored.etapas.firstWhere(
+        (stage) => stage.titulo == 'Concluído',
+      );
+
+      expect(ipva.concluida, isTrue);
+      expect(completed.concluida, isFalse);
+    },
+  );
+
+  test(
+    'confirma pagamento e atualiza status para sincronização do despachante',
+    () async {
+      SharedPreferences.setMockInitialValues({});
+      final initial = createOrder(
+        pagamentoConfirmado: false,
+        pagamentoPermitido: true,
+        status: 'Aguardando Pagamento',
+      );
+      await ActiveOrderStorage.saveActiveOrder(initial);
+
+      final paidOrder = OrderModel(
+        protocolo: initial.protocolo,
+        servicoTitulo: initial.servicoTitulo,
+        clienteNome: initial.clienteNome,
+        telefoneCliente: initial.telefoneCliente,
+        valor: initial.valor,
+        status: 'Aguardando Agendamento de Vistoria',
+        pagamentoConfirmado: true,
+        pagamentoPermitido: true,
+        observacaoPendencia: 'Pagamento confirmado.',
+        arquivos: const {},
+        etapas: initial.etapas,
+      );
+      await ActiveOrderStorage.saveActiveOrder(paidOrder);
+
+      final restored = await ActiveOrderStorage.getActiveOrder();
+      expect(restored?.pagamentoConfirmado, isTrue);
+      expect(
+        restored?.etapas.firstWhere((e) => e.titulo == 'Pagamento').concluida,
+        isTrue,
+      );
+    },
+  );
 }

@@ -38,12 +38,21 @@ class MercadoPagoCobrancaService {
   final http.Client _client;
   final String _baseUrl;
 
+  /// Acorda a API no Render antecipadamente (evita espera em caso de cold start)
+  Future<void> ping() async {
+    try {
+      await _client.get(Uri.parse(_baseUrl)).timeout(const Duration(seconds: 10));
+    } catch (_) {}
+  }
+
   Future<CheckoutCobranca> criarCheckout({
     required String firebaseIdToken,
     required String solicitacaoId,
     required String nome,
     required double valor,
     required String descricao,
+    Map<String, String>? backUrls,
+    String? autoReturn,
   }) async {
     if (firebaseIdToken.trim().isEmpty) {
       throw ArgumentError.value(firebaseIdToken, 'firebaseIdToken');
@@ -52,6 +61,19 @@ class MercadoPagoCobrancaService {
       throw ArgumentError.value(solicitacaoId, 'solicitacaoId');
     }
 
+    final payload = <String, dynamic>{
+      'solicitacao_id': solicitacaoId,
+      'nome': nome,
+      'valor': valor,
+      'descricao': descricao,
+      'back_urls': backUrls ?? {
+        'success': 'https://aplicativo-despachante-online.firebaseapp.com/pagamento_sucesso',
+        'failure': 'https://aplicativo-despachante-online.firebaseapp.com/pagamento_falha',
+        'pending': 'https://aplicativo-despachante-online.firebaseapp.com/pagamento_pendente',
+      },
+      'auto_return': autoReturn ?? 'approved',
+    };
+
     final response = await _client
         .post(
           Uri.parse('${_baseUrl.replaceFirst(RegExp(r'/+$'), '')}/cobrancas'),
@@ -59,12 +81,7 @@ class MercadoPagoCobrancaService {
             'Content-Type': 'application/json',
             'Authorization': 'Bearer $firebaseIdToken',
           },
-          body: jsonEncode({
-            'solicitacao_id': solicitacaoId,
-            'nome': nome,
-            'valor': valor,
-            'descricao': descricao,
-          }),
+          body: jsonEncode(payload),
         )
         .timeout(const Duration(seconds: 90));
 

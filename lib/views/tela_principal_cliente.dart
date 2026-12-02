@@ -136,7 +136,7 @@ void visualizarArquivoDialog(
                   fileName,
                   style: const TextStyle(
                     fontSize: 11,
-                    color: Color(0xFF94A3B8),
+                    color: Color(0xFFCBD5E1),
                   ),
                   overflow: TextOverflow.ellipsis,
                 ),
@@ -154,7 +154,7 @@ void visualizarArquivoDialog(
               if (!isPdf) ...[
                 const Text(
                   'Visualização da Imagem:',
-                  style: TextStyle(fontSize: 12, color: Color(0xFF94A3B8)),
+                  style: TextStyle(fontSize: 12, color: Color(0xFFCBD5E1)),
                 ),
                 const SizedBox(height: 8),
                 Container(
@@ -215,7 +215,7 @@ void visualizarArquivoDialog(
                         'Arquivo PDF pronto para visualização no sistema.',
                         style: TextStyle(
                           fontSize: 12,
-                          color: Color(0xFF94A3B8),
+                          color: Color(0xFFCBD5E1),
                         ),
                         textAlign: TextAlign.center,
                       ),
@@ -295,7 +295,7 @@ void visualizarArquivoDialog(
           onPressed: () => Navigator.pop(dialogContext),
           child: const Text(
             'Fechar',
-            style: TextStyle(color: Color(0xFF94A3B8)),
+            style: TextStyle(color: Color(0xFFCBD5E1)),
           ),
         ),
       ],
@@ -332,7 +332,7 @@ void _abrirDocumentoTelaCheia(
               ),
               Text(
                 fileName,
-                style: const TextStyle(fontSize: 11, color: Color(0xFF94A3B8)),
+                style: const TextStyle(fontSize: 11, color: Color(0xFFCBD5E1)),
               ),
             ],
           ),
@@ -518,7 +518,7 @@ Widget _buildPdfPaperView({
                   'Local: $filePath',
                   style: const TextStyle(
                     fontSize: 10,
-                    color: Color(0xFF94A3B8),
+                    color: Color(0xFFCBD5E1),
                   ),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
@@ -634,7 +634,7 @@ Widget _buildPdfPaperView({
         const Center(
           child: Text(
             'Documento gerado eletronicamente • AutoDespachante MG',
-            style: TextStyle(fontSize: 9, color: Color(0xFF94A3B8)),
+            style: TextStyle(fontSize: 9, color: Color(0xFFCBD5E1)),
           ),
         ),
       ],

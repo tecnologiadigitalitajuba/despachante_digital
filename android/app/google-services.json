@@ -12,7 +12,20 @@
           "package_name": "com.example.aprendizado_flutter"
         }
       },
-      "oauth_client": [],
+      "oauth_client": [
+        {
+          "client_id": "988917406863-ah1l00mn84smugpdl3nnf4hu2k2vkgaf.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.example.aprendizado_flutter",
+            "certificate_hash": "1204c1f7eec87e6563d5f8e82a71333d1f12bdde"
+          }
+        },
+        {
+          "client_id": "988917406863-j59mrq2sl111qc9pdvpltcsog45oi21t.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
       "api_key": [
         {
           "current_key": "AIzaSyD6KJlXRiPkO_O5WV-4OJlHWV8RfufGa8E"
@@ -20,7 +33,19 @@
       ],
       "services": {
         "appinvite_service": {
-          "other_platform_oauth_client": []
+          "other_platform_oauth_client": [
+            {
+              "client_id": "988917406863-j59mrq2sl111qc9pdvpltcsog45oi21t.apps.googleusercontent.com",
+              "client_type": 3
+            },
+            {
+              "client_id": "988917406863-aco3ju7t9qfg56thh1ncvveps07fiqkq.apps.googleusercontent.com",
+              "client_type": 2,
+              "ios_info": {
+                "bundle_id": "com.example.aprendizadoFlutter"
+              }
+            }
+          ]
         }
       }
     }

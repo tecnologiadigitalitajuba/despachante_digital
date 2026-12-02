@@ -8,6 +8,26 @@ function isFinalizedStatus(status) {
 }
 
 function createProcessNotification(before, after) {
+  const previousVistoria = String(before.vistoriaAgendada || "").trim();
+  const currentVistoria = String(after.vistoriaAgendada || "").trim();
+  if (currentVistoria && currentVistoria !== previousVistoria && previousVistoria) {
+    return {
+      type: "vistoria_rescheduled",
+      title: "Vistoria alterada",
+      body: `A data e horário da vistoria foram alterados para ${currentVistoria}.`,
+    };
+  }
+
+  const previousPlaca = String(before.placaAgendada || "").trim();
+  const currentPlaca = String(after.placaAgendada || "").trim();
+  if (currentPlaca && currentPlaca !== previousPlaca && previousPlaca) {
+    return {
+      type: "placa_rescheduled",
+      title: "Instalação de placa alterada",
+      body: `A data e horário da instalação da placa foram alterados para ${currentPlaca}.`,
+    };
+  }
+
   const currentStatus = String(after.status || "").toLowerCase();
   const previousStatus = String(before.status || "").toLowerCase();
   if (

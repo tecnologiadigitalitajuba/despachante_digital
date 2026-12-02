@@ -98,7 +98,7 @@ class _PerfilUsuarioPageState extends State<PerfilUsuarioPage> {
               style: const TextStyle(color: Colors.white),
               decoration: const InputDecoration(
                 labelText: 'Nome Completo',
-                labelStyle: TextStyle(color: Color(0xFF94A3B8)),
+                labelStyle: TextStyle(color: Color(0xFFCBD5E1)),
                 enabledBorder: UnderlineInputBorder(
                   borderSide: BorderSide(color: Color(0xFF334155)),
                 ),
@@ -115,7 +115,7 @@ class _PerfilUsuarioPageState extends State<PerfilUsuarioPage> {
               style: const TextStyle(color: Colors.white),
               decoration: const InputDecoration(
                 labelText: 'Telefone / WhatsApp',
-                labelStyle: TextStyle(color: Color(0xFF94A3B8)),
+                labelStyle: TextStyle(color: Color(0xFFCBD5E1)),
                 enabledBorder: UnderlineInputBorder(
                   borderSide: BorderSide(color: Color(0xFF334155)),
                 ),
@@ -131,7 +131,7 @@ class _PerfilUsuarioPageState extends State<PerfilUsuarioPage> {
             onPressed: () => Navigator.pop(context, false),
             child: const Text(
               'Cancelar',
-              style: TextStyle(color: Color(0xFF94A3B8)),
+              style: TextStyle(color: Color(0xFFCBD5E1)),
             ),
           ),
           ElevatedButton(
@@ -215,14 +215,14 @@ class _PerfilUsuarioPageState extends State<PerfilUsuarioPage> {
         ),
         content: const Text(
           'Deseja realmente sair da sua conta no AutoDespachante MG?',
-          style: TextStyle(color: Color(0xFF94A3B8)),
+          style: TextStyle(color: Color(0xFFCBD5E1)),
         ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context, false),
             child: const Text(
               'Cancelar',
-              style: TextStyle(color: Color(0xFF94A3B8)),
+              style: TextStyle(color: Color(0xFFCBD5E1)),
             ),
           ),
           ElevatedButton(
@@ -455,7 +455,7 @@ class _PerfilUsuarioPageState extends State<PerfilUsuarioPage> {
                             'Faça login ou cadastre-se para salvar seus pedidos e acessar todos os recursos do despachante.',
                             textAlign: TextAlign.center,
                             style: TextStyle(
-                              color: Color(0xFF94A3B8),
+                              color: Color(0xFFCBD5E1),
                               fontSize: 12,
                             ),
                           ),
@@ -547,7 +547,7 @@ class _PerfilUsuarioPageState extends State<PerfilUsuarioPage> {
             children: [
               Text(
                 label,
-                style: const TextStyle(fontSize: 11, color: Color(0xFF94A3B8)),
+                style: const TextStyle(fontSize: 11, color: Color(0xFFCBD5E1)),
               ),
               const SizedBox(height: 2),
               Text(

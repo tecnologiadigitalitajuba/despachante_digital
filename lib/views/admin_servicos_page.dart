@@ -210,7 +210,7 @@ class _AdminServicosPageState extends State<AdminServicosPage> {
       style: const TextStyle(color: Colors.white),
       decoration: InputDecoration(
         labelText: label,
-        labelStyle: const TextStyle(color: Color(0xFF94A3B8)),
+        labelStyle: const TextStyle(color: Color(0xFFCBD5E1)),
         border: const OutlineInputBorder(),
       ),
     );
@@ -281,7 +281,7 @@ class _AdminServicosPageState extends State<AdminServicosPage> {
             children: [
               const Text(
                 'Edite nome, preço, orientações e documentos. Remover desativa o serviço para novos pedidos, mantendo os processos existentes.',
-                style: TextStyle(color: Color(0xFF94A3B8)),
+                style: TextStyle(color: Color(0xFFCBD5E1)),
               ),
               const SizedBox(height: 12),
               for (final service in services)
@@ -299,7 +299,7 @@ class _AdminServicosPageState extends State<AdminServicosPage> {
                       '${service.ativo ? "Ativo" : "Removido"} · R\$ ${service.valorHonorarios.toStringAsFixed(2).replaceAll(".", ",")} · ${service.documentosExigidos.length} documento(s)',
                       style: TextStyle(
                         color: service.ativo
-                            ? const Color(0xFF94A3B8)
+                            ? const Color(0xFFCBD5E1)
                             : const Color(0xFFFCA5A5),
                       ),
                     ),

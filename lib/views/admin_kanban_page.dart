@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
@@ -6,6 +7,8 @@ import 'package:firebase_storage/firebase_storage.dart';
 import 'package:flutter/material.dart';
 
 import '../dialogs/dialogo_consulta_rapida.dart';
+import '../dialogs/agendar_vistoria_dialog.dart';
+import '../dialogs/agendar_instalacao_placa_dialog.dart';
 import '../models/solicitacao_servico.dart';
 import '../models/services/registro_servicos.dart';
 import '../services/active_order_storage.dart';
@@ -13,6 +16,9 @@ import '../services/document_file_service.dart';
 import '../services/service_request_repository.dart';
 import '../firebase/FireStoreDB.dart';
 import 'tela_principal_cliente.dart';
+
+const _crlvDocumentKey = 'CRLV-e / Documento Oficial (PDF)';
+const _ipvaDocumentKey = 'Guia de IPVA (1º Emplacamento PDF)';
 
 class AdminKanbanPage extends StatefulWidget {
   const AdminKanbanPage({super.key});
@@ -33,6 +39,23 @@ class _EquipeProcessStep {
   });
 }
 
+class _AdminCalendarAppointment {
+  const _AdminCalendarAppointment({
+    required this.request,
+    required this.scheduledAt,
+    required this.isInspection,
+  });
+
+  final ServiceRequest request;
+  final DateTime scheduledAt;
+  final bool isInspection;
+
+  Color get color =>
+      isInspection ? const Color(0xFF60A5FA) : const Color(0xFF34D399);
+
+  String get label => isInspection ? 'Vistoria' : 'Instalação de placas';
+}
+
 class _AdminKanbanPageState extends State<AdminKanbanPage> {
   final _repository = ServiceRequestRepository();
   late Stream<List<ServiceRequest>> _requestsStream;
@@ -41,6 +64,11 @@ class _AdminKanbanPageState extends State<AdminKanbanPage> {
   OrderModel? _activeOrder;
   int _selectedStatusFilter = 0; // 0: Em Andamento, 1: Finalizados, 2: Todos
   int _adminViewMode = 0; // 0: Kanban, 1: Agenda / Vistorias
+  DateTime _agendaDisplayedMonth = DateTime(
+    DateTime.now().year,
+    DateTime.now().month,
+  );
+  DateTime _agendaSelectedDate = DateUtils.dateOnly(DateTime.now());
 
   @override
   void initState() {
@@ -85,6 +113,99 @@ class _AdminKanbanPageState extends State<AdminKanbanPage> {
   String _formatDate(DateTime date) =>
       '${date.day.toString().padLeft(2, '0')}/${date.month.toString().padLeft(2, '0')}/${date.year} '
       '${date.hour.toString().padLeft(2, '0')}:${date.minute.toString().padLeft(2, '0')}';
+
+  DateTime? _parseAppointmentDate(String? value) {
+    if (value == null || value.trim().isEmpty) return null;
+    final match = RegExp(
+      r'^(\d{1,2})/(\d{1,2})/(\d{4})\s+às\s+(\d{1,2}):(\d{2})$',
+      caseSensitive: false,
+    ).firstMatch(value.trim());
+    if (match == null) return DateTime.tryParse(value);
+
+    final day = int.parse(match.group(1)!);
+    final month = int.parse(match.group(2)!);
+    final year = int.parse(match.group(3)!);
+    final hour = int.parse(match.group(4)!);
+    final minute = int.parse(match.group(5)!);
+    final date = DateTime(year, month, day, hour, minute);
+    if (date.year != year ||
+        date.month != month ||
+        date.day != day ||
+        date.hour != hour ||
+        date.minute != minute) {
+      return null;
+    }
+    return date;
+  }
+
+  List<_AdminCalendarAppointment> _agendaAppointments(
+    List<ServiceRequest> requests,
+  ) {
+    final appointments = <_AdminCalendarAppointment>[];
+    for (final request in requests) {
+      final inspection = _parseAppointmentDate(request.vistoriaAgendada);
+      if (inspection != null) {
+        appointments.add(
+          _AdminCalendarAppointment(
+            request: request,
+            scheduledAt: inspection,
+            isInspection: true,
+          ),
+        );
+      }
+      final plateInstallation = _parseAppointmentDate(request.placaAgendada);
+      if (plateInstallation != null) {
+        appointments.add(
+          _AdminCalendarAppointment(
+            request: request,
+            scheduledAt: plateInstallation,
+            isInspection: false,
+          ),
+        );
+      }
+    }
+    appointments.sort((a, b) => a.scheduledAt.compareTo(b.scheduledAt));
+    return appointments;
+  }
+
+  List<ServiceRequest> _filterAgendaRequests(List<ServiceRequest> requests) {
+    if (_searchQuery.isEmpty) return requests;
+    return requests.where((request) {
+      final values = [
+        request.id,
+        request.customerName,
+        request.customerPhone,
+        request.serviceName,
+        ...request.fields.keys,
+        ...request.fields.values,
+      ];
+      return values.any((value) => value.toLowerCase().contains(_searchQuery));
+    }).toList();
+  }
+
+  bool _isSameDay(DateTime first, DateTime second) =>
+      first.year == second.year &&
+      first.month == second.month &&
+      first.day == second.day;
+
+  bool _isFirstRegistration(ServiceRequest request) =>
+      request.serviceId.startsWith('1_emplacamento') ||
+      request.serviceId == 'first_registration' ||
+      request.serviceName.toLowerCase().contains('emplacamento');
+
+  bool _hasIpvaGuide(OrderModel order) =>
+      order.documentosEmitidos?.keys.any(
+        (key) => key.toLowerCase().contains('ipva'),
+      ) ==
+      true;
+
+  bool _hasCrlvDocument(OrderModel order) =>
+      order.documentosEmitidos?.keys.any(
+        (key) =>
+            key.toLowerCase().contains('crlv') ||
+            key.toLowerCase().contains('cnh'),
+      ) ==
+      true;
 
   String _fieldLabel(ServiceRequest request, String key) {
     if (key == 'whatsapp') return 'WhatsApp';
@@ -477,6 +598,9 @@ class _AdminKanbanPageState extends State<AdminKanbanPage> {
     required String status,
     required String observacaoPendencia,
     required List<TrackingStep> etapas,
+    bool? pagamentoConfirmado,
+    String? vistoriaAgendada,
+    String? placaAgendada,
   }) {
     return OrderModel(
       protocolo: order.protocolo,
@@ -485,11 +609,12 @@ class _AdminKanbanPageState extends State<AdminKanbanPage> {
       telefoneCliente: order.telefoneCliente,
       valor: order.valor,
       status: status,
-      pagamentoConfirmado: order.pagamentoConfirmado,
+      pagamentoConfirmado:
+          (pagamentoConfirmado == true) || order.pagamentoConfirmado,
       pagamentoPermitido: order.pagamentoPermitido,
       observacaoPendencia: observacaoPendencia,
-      vistoriaAgendada: order.vistoriaAgendada,
-      placaAgendada: order.placaAgendada,
+      vistoriaAgendada: vistoriaAgendada ?? order.vistoriaAgendada,
+      placaAgendada: placaAgendada ?? order.placaAgendada,
       documentosEmitidos: order.documentosEmitidos,
       documentosEmitidosPaths: order.documentosEmitidosPaths,
       arquivos: order.arquivos,
@@ -505,15 +630,28 @@ class _AdminKanbanPageState extends State<AdminKanbanPage> {
     required String requestId,
     required Map<String, String> docsMap,
     required Map<String, String> localPaths,
+    required Map<String, Uint8List> fileBytes,
   }) async {
     final uploaded = <String, String>{};
     for (final entry in docsMap.entries) {
       final fileName = entry.value;
       final localPath = localPaths[entry.key];
-      if (localPath == null || localPath.isEmpty) continue;
-      if (localPath.startsWith('storage://') || localPath.startsWith('http')) {
+      if (localPath != null &&
+          (localPath.startsWith('storage://') ||
+              localPath.startsWith('http'))) {
         uploaded[entry.key] = localPath;
         continue;
+      }
+
+      var bytes = fileBytes[entry.key];
+      if ((bytes == null || bytes.isEmpty) &&
+          localPath != null &&
+          localPath.isNotEmpty) {
+        final file = File(localPath);
+        if (await file.exists()) bytes = await file.readAsBytes();
+      }
+      if (bytes == null || bytes.isEmpty) {
+        throw StateError('Selecione o PDF original de "$fileName".');
       }
 
       final safeName = Uri.encodeComponent(
@@ -523,12 +661,149 @@ class _AdminKanbanPageState extends State<AdminKanbanPage> {
         'documentos_emitidos/$requestId/$safeName',
       );
 
-      final file = File(localPath);
-      if (!await file.exists()) continue;
-      await ref.putFile(file, SettableMetadata(contentType: 'application/pdf'));
+      await ref.putData(
+        bytes,
+        SettableMetadata(contentType: 'application/pdf'),
+      );
       uploaded[entry.key] = 'storage://${ref.fullPath}';
     }
     return uploaded;
+  }
+
+  Future<bool> _salvarDocumentosEmitidos({
+    required ServiceRequest request,
+    required Map<String, String> docsMap,
+    required Map<String, String> localPaths,
+    required Map<String, Uint8List> fileBytes,
+    required BuildContext feedbackContext,
+  }) async {
+    if (!feedbackContext.mounted) return false;
+    final messenger = ScaffoldMessenger.of(feedbackContext);
+    final latest = await _pedidoDaSolicitacao(request);
+    if (!mounted || !feedbackContext.mounted || latest == null) return false;
+    if (!_liberadoParaEmitirCrlv(request, latest)) {
+      messenger.showSnackBar(
+        const SnackBar(
+          content: Text(
+            'O documento só pode ser enviado após a aprovação do DETRAN e a confirmação das placas.',
+          ),
+          backgroundColor: Color(0xFFF59E0B),
+        ),
+      );
+      return false;
+    }
+    if (docsMap.isEmpty) {
+      messenger.showSnackBar(
+        const SnackBar(
+          content: Text('Selecione o PDF emitido antes de enviar.'),
+          backgroundColor: Color(0xFFF59E0B),
+        ),
+      );
+      return false;
+    }
+
+    late final Map<String, String> uploadedPaths;
+    try {
+      uploadedPaths = await _uploadDocumentosEmitidos(
+        requestId: latest.protocolo,
+        docsMap: docsMap,
+        localPaths: localPaths,
+        fileBytes: fileBytes,
+      );
+    } catch (error, stackTrace) {
+      debugPrint('Falha ao enviar PDFs emitidos: $error');
+      debugPrintStack(stackTrace: stackTrace);
+      if (feedbackContext.mounted) {
+        messenger.showSnackBar(
+          SnackBar(
+            content: Text('Não foi possível enviar os PDFs emitidos: $error'),
+            backgroundColor: const Color(0xFFDC2626),
+          ),
+        );
+      }
+      return false;
+    }
+
+    final documents = <String, String>{
+      ...?latest.documentosEmitidos,
+      ...docsMap,
+    };
+    final documentPaths = <String, String>{
+      ...?latest.documentosEmitidosPaths,
+      ...uploadedPaths,
+    };
+    final hasIpvaGuide = documents.keys.any(
+      (key) => key.toLowerCase().contains('ipva'),
+    );
+    final ipvaPending = _isFirstRegistration(request) && !hasIpvaGuide;
+    final principalDocument = _isFirstRegistration(request)
+        ? 'CRLV-e'
+        : 'Documento';
+    var stages = _atualizarEtapa(
+      latest.etapas,
+      chave: 'crlv',
+      descricao: '$principalDocument emitido e disponibilizado ao cliente.',
+      dataHora: 'Enviado ao cliente',
+      concluida: true,
+      atual: ipvaPending,
+    );
+    if (_isFirstRegistration(request)) {
+      stages = _atualizarEtapa(
+        stages,
+        chave: 'ipva',
+        descricao: ipvaPending
+            ? 'Aguardando envio da Guia de IPVA emitida.'
+            : 'Guia de IPVA enviada ao cliente.',
+        dataHora: ipvaPending ? 'Pendente' : 'Enviada',
+        concluida: !ipvaPending,
+        atual: ipvaPending,
+      );
+    }
+
+    final updated = OrderModel(
+      protocolo: latest.protocolo,
+      servicoTitulo: latest.servicoTitulo,
+      clienteNome: latest.clienteNome,
+      telefoneCliente: latest.telefoneCliente,
+      valor: latest.valor,
+      status: ipvaPending
+          ? 'CRLV Emitido - Guia IPVA pendente'
+          : 'CRLV Emitido - Aguardando Conclusão',
+      pagamentoConfirmado: latest.pagamentoConfirmado,
+      pagamentoPermitido: latest.pagamentoPermitido,
+      observacaoPendencia: ipvaPending
+          ? 'CRLV emitido e enviado. A Guia de IPVA ficará pendente até ser emitida e anexada.'
+          : 'Documento emitido e enviado ao cliente. Processo aguardando conclusão.',
+      vistoriaAgendada: latest.vistoriaAgendada,
+      placaAgendada: latest.placaAgendada,
+      documentosEmitidos: documents,
+      documentosEmitidosPaths: documentPaths,
+      arquivos: latest.arquivos,
+      arquivosPaths: latest.arquivosPaths,
+      etapas: stages,
+    );
+    if (!feedbackContext.mounted ||
+        !await _salvarPedidoDoDespachante(
+          updated,
+          feedbackContext: feedbackContext,
+        )) {
+      return false;
+    }
+
+    _refreshRequests();
+    if (feedbackContext.mounted) {
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text(
+            ipvaPending
+                ? 'CRLV enviado ao cliente. Guia de IPVA mantida em aberto para envio posterior.'
+                : 'Documento(s) enviado(s) ao cliente. O processo continua aberto para conclusão.',
+          ),
+          backgroundColor: const Color(0xFF10B981),
+        ),
+      );
+    }
+    return true;
   }
 
   Future<bool> _salvarPedidoDoDespachante(
@@ -845,6 +1120,7 @@ class _AdminKanbanPageState extends State<AdminKanbanPage> {
     required String subtitle,
     required bool isDone,
     required VoidCallback? onTap,
+    VoidCallback? onUncheck,
   }) {
     final color = isDone ? const Color(0xFF10B981) : const Color(0xFFEAB308);
     return Container(
@@ -857,16 +1133,22 @@ class _AdminKanbanPageState extends State<AdminKanbanPage> {
       child: CheckboxListTile(
         value: isDone,
         onChanged: (val) {
-          if (onTap != null && !isDone) {
-            onTap();
-          } else if (onTap != null && isDone) {
-            ScaffoldMessenger.of(context).showSnackBar(
-              const SnackBar(
-                content: Text('Esta etapa já foi concluída e aprovada.'),
-                backgroundColor: Color(0xFF10B981),
-                duration: Duration(seconds: 2),
-              ),
-            );
+          if (val == true) {
+            if (onTap != null) onTap();
+          } else {
+            if (onUncheck != null) {
+              onUncheck();
+            } else {
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(
+                  content: Text(
+                    'Para desfazer esta etapa, utilize a opção correspondente.',
+                  ),
+                  backgroundColor: Color(0xFFF59E0B),
+                  duration: Duration(seconds: 2),
+                ),
+              );
+            }
           }
         },
         activeColor: const Color(0xFF10B981),
@@ -884,7 +1166,7 @@ class _AdminKanbanPageState extends State<AdminKanbanPage> {
         ),
         subtitle: Text(
           subtitle,
-          style: const TextStyle(fontSize: 11, color: Color(0xFF94A3B8)),
+          style: const TextStyle(fontSize: 11, color: Color(0xFFCBD5E1)),
         ),
         secondary: Icon(
           isDone ? Icons.check_circle : Icons.hourglass_top,
@@ -902,28 +1184,286 @@ class _AdminKanbanPageState extends State<AdminKanbanPage> {
     );
   }
 
-  bool _placaInstalada(OrderModel order) => order.etapas.any(
-    (etapa) =>
-        etapa.titulo.toLowerCase().contains('instalação de placas') &&
-        etapa.concluida &&
-        !etapa.descricao.toLowerCase().contains('dispensada'),
-  );
-
   bool _liberadoParaEmitirCrlv(ServiceRequest request, OrderModel order) {
-    final status = order.status.toLowerCase();
-    final placasConcluidas =
-        _placaInstalada(order) ||
-        order.etapas.any(
-          (e) =>
-              (e.titulo.toLowerCase().contains('placas') ||
-                  e.titulo.toLowerCase().contains('instalação')) &&
-              e.concluida,
-        );
-    return placasConcluidas ||
-        status.contains('placas instaladas') ||
-        status.contains('crlv') ||
-        status.contains('concluíd') ||
-        status.contains('concluid');
+    final vistoriaAprovada = order.etapas.any(
+      (etapa) =>
+          etapa.titulo.toLowerCase().contains('vistoria') && etapa.concluida,
+    );
+    if (!order.pagamentoConfirmado ||
+        order.vistoriaAgendada == null ||
+        order.vistoriaAgendada!.trim().isEmpty ||
+        !vistoriaAprovada) {
+      return false;
+    }
+
+    final detranAprovado = order.etapas.any(
+      (etapa) =>
+          etapa.titulo.toLowerCase().contains('detran') && etapa.concluida,
+    );
+    if (!detranAprovado) return false;
+    if (!_isFirstRegistration(request)) return true;
+
+    final placasInstaladas = order.etapas.any(
+      (etapa) =>
+          etapa.titulo.toLowerCase().contains('placas') && etapa.concluida,
+    );
+    return detranAprovado && placasInstaladas;
+  }
+
+  String _mensagemEtapaPendente(ServiceRequest request, OrderModel order) {
+    if (!order.pagamentoConfirmado) {
+      return 'O cliente precisa efetuar o pagamento antes de avançar o processo.';
+    }
+    if (order.vistoriaAgendada == null ||
+        order.vistoriaAgendada!.trim().isEmpty) {
+      return 'O cliente precisa agendar a vistoria antes de avançar o processo.';
+    }
+    final vistoriaAprovada = order.etapas.any(
+      (etapa) =>
+          etapa.titulo.toLowerCase().contains('vistoria') && etapa.concluida,
+    );
+    if (!vistoriaAprovada) {
+      return 'A equipe precisa aprovar a vistoria antes de avançar o processo.';
+    }
+    final detranAprovado = order.etapas.any(
+      (etapa) =>
+          etapa.titulo.toLowerCase().contains('detran') && etapa.concluida,
+    );
+    if (!detranAprovado) {
+      return 'A aprovação do DETRAN é necessária antes de emitir o CRLV.';
+    }
+    if (_isFirstRegistration(request)) {
+      final placasInstaladas = order.etapas.any(
+        (etapa) =>
+            etapa.titulo.toLowerCase().contains('placas') && etapa.concluida,
+      );
+      if (!placasInstaladas) {
+        return 'Confirme a instalação das placas antes de emitir o CRLV.';
+      }
+    }
+    return '';
+  }
+
+  Future<void> _reagendarVistoria(
+    ServiceRequest request,
+    BuildContext ctx,
+  ) async {
+    final active = await _pedidoDaSolicitacao(request);
+    if (active == null || !ctx.mounted) return;
+
+    showDialog(
+      context: ctx,
+      builder: (dialogCtx) => AgendarVistoriaDialog(
+        onAgendamentoConfirmado: (dataHora) async {
+          final messenger = ScaffoldMessenger.of(ctx);
+          try {
+            final reference = FireStoreDB.firestore
+                .collection('solicitacoes_servico')
+                .doc(request.id);
+
+            var etapas = active.etapas.map((e) {
+              final title = e.titulo.toLowerCase();
+              if (title.contains('vistoria')) {
+                return TrackingStep(
+                  titulo: e.titulo,
+                  descricao: 'Vistoria reagendada pela equipe para $dataHora.',
+                  dataHora: dataHora,
+                  concluida: false,
+                  atual: true,
+                );
+              }
+              return e;
+            }).toList();
+
+            await reference.update({
+              'status': 'Vistoria reagendada para $dataHora',
+              'vistoriaAgendada': dataHora,
+              'observacaoPendencia':
+                  'Vistoria reagendada pela equipe para $dataHora.',
+              'etapas': etapas
+                  .map(
+                    (e) => {
+                      'titulo': e.titulo,
+                      'descricao': e.descricao,
+                      'dataHora': e.dataHora,
+                      'concluida': e.concluida,
+                      'atual': e.atual,
+                    },
+                  )
+                  .toList(),
+              'atualizadoEm': FieldValue.serverTimestamp(),
+            });
+
+            if (!mounted) return;
+            _refreshRequests();
+            messenger.showSnackBar(
+              SnackBar(
+                content: Text(
+                  'Vistoria reagendada com sucesso para $dataHora!',
+                ),
+                backgroundColor: const Color(0xFF10B981),
+              ),
+            );
+          } catch (error, stackTrace) {
+            debugPrint('Erro ao reagendar vistoria: $error');
+            debugPrintStack(stackTrace: stackTrace);
+            messenger.showSnackBar(
+              SnackBar(
+                content: Text('Erro ao reagendar vistoria: $error'),
+                backgroundColor: const Color(0xFFDC2626),
+              ),
+            );
+          }
+        },
+      ),
+    );
+  }
+
+  Future<void> _reagendarPlaca(ServiceRequest request, BuildContext ctx) async {
+    final active = await _pedidoDaSolicitacao(request);
+    if (active == null || !ctx.mounted) return;
+
+    final placasDone = active.etapas.any(
+      (e) =>
+          (e.titulo.toLowerCase().contains('placas') ||
+              e.titulo.toLowerCase().contains('instalação')) &&
+          e.concluida,
+    );
+    if (placasDone) {
+      ScaffoldMessenger.of(ctx).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'A instalação de placas já foi concluída. Não é possível alterar o agendamento.',
+          ),
+          backgroundColor: Color(0xFFF59E0B),
+        ),
+      );
+      return;
+    }
+
+    showDialog(
+      context: ctx,
+      builder: (dialogCtx) => AgendarInstalacaoPlacaDialog(
+        onAgendamentoConfirmado: (dataHora) async {
+          final messenger = ScaffoldMessenger.of(ctx);
+          try {
+            final reference = FireStoreDB.firestore
+                .collection('solicitacoes_servico')
+                .doc(request.id);
+
+            var etapas = active.etapas.map((e) {
+              final title = e.titulo.toLowerCase();
+              if (title.contains('placas') || title.contains('instalação')) {
+                return TrackingStep(
+                  titulo: e.titulo,
+                  descricao: 'Instalação de placas reagendada para $dataHora.',
+                  dataHora: dataHora,
+                  concluida: false,
+                  atual: true,
+                );
+              }
+              return e;
+            }).toList();
+
+            await reference.update({
+              'status': 'Instalação de placas reagendada para $dataHora',
+              'placaAgendada': dataHora,
+              'observacaoPendencia':
+                  'Instalação de placas reagendada para $dataHora.',
+              'etapas': etapas
+                  .map(
+                    (e) => {
+                      'titulo': e.titulo,
+                      'descricao': e.descricao,
+                      'dataHora': e.dataHora,
+                      'concluida': e.concluida,
+                      'atual': e.atual,
+                    },
+                  )
+                  .toList(),
+              'atualizadoEm': FieldValue.serverTimestamp(),
+            });
+
+            if (!mounted) return;
+            _refreshRequests();
+            messenger.showSnackBar(
+              SnackBar(
+                content: Text(
+                  'Instalação de placas reagendada com sucesso para $dataHora!',
+                ),
+                backgroundColor: const Color(0xFF10B981),
+              ),
+            );
+          } catch (error, stackTrace) {
+            debugPrint('Erro ao reagendar placa: $error');
+            debugPrintStack(stackTrace: stackTrace);
+            messenger.showSnackBar(
+              SnackBar(
+                content: Text('Erro ao reagendar placa: $error'),
+                backgroundColor: const Color(0xFFDC2626),
+              ),
+            );
+          }
+        },
+      ),
+    );
+  }
+
+  Future<void> _desfazerEtapa(
+    ServiceRequest request,
+    String chaveEtapa,
+    String statusMsg,
+  ) async {
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      final reference = FireStoreDB.firestore
+          .collection('solicitacoes_servico')
+          .doc(request.id);
+
+      final snapshot = await reference.get();
+      if (!snapshot.exists) return;
+      final data = snapshot.data()!;
+      final rawStages = data['etapas'] as List<dynamic>? ?? [];
+
+      final stages = rawStages.map((rawStage) {
+        final stage = Map<String, dynamic>.from(rawStage as Map);
+        final title = (stage['titulo'] as String? ?? '').toLowerCase();
+        if (title.contains(chaveEtapa) ||
+            (chaveEtapa == 'placas' &&
+                (title.contains('placa') || title.contains('instalação')))) {
+          return {
+            ...stage,
+            'concluida': false,
+            'atual': true,
+            'dataHora': 'Pendente',
+          };
+        }
+        return stage;
+      }).toList();
+
+      await reference.update({
+        'status': statusMsg,
+        'etapas': stages,
+        'atualizadoEm': FieldValue.serverTimestamp(),
+      });
+
+      _refreshRequests();
+      messenger.showSnackBar(
+        const SnackBar(
+          content: Text('Etapa desmarcada com sucesso. Processo retornado.'),
+          backgroundColor: Color(0xFFF59E0B),
+        ),
+      );
+    } catch (error, stackTrace) {
+      debugPrint('Erro ao desmarcar etapa: $error');
+      debugPrintStack(stackTrace: stackTrace);
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text('Erro ao desmarcar etapa: $error'),
+          backgroundColor: const Color(0xFFDC2626),
+        ),
+      );
+    }
   }
 
   Future<void> _aprovarVistoria(ServiceRequest request) async {
@@ -947,9 +1487,9 @@ class _AdminKanbanPageState extends State<AdminKanbanPage> {
       messenger.showSnackBar(
         const SnackBar(
           content: Text(
-            'O pagamento precisa estar confirmado antes da vistoria.',
+            'O pagamento precisa estar confirmado pelo cliente antes de aprovar a vistoria.',
           ),
-          backgroundColor: Color(0xFFF59E0B),
+          backgroundColor: Color(0xFFDC2626),
         ),
       );
       return;
@@ -958,9 +1498,9 @@ class _AdminKanbanPageState extends State<AdminKanbanPage> {
       messenger.showSnackBar(
         const SnackBar(
           content: Text(
-            'O cliente precisa agendar a vistoria antes da aprovação.',
+            'O cliente precisa agendar a vistoria antes que a equipe possa aprová-la.',
           ),
-          backgroundColor: Color(0xFFF59E0B),
+          backgroundColor: Color(0xFFDC2626),
         ),
       );
       return;
@@ -1034,16 +1574,29 @@ class _AdminKanbanPageState extends State<AdminKanbanPage> {
     _refreshRequests();
   }
 
-  Future<void> _confirmarInstalacaoPlacas(ServiceRequest request) async {
-    final messenger = ScaffoldMessenger.of(context);
+  Future<void> _confirmarPagamentoManual(
+    ServiceRequest request,
+    BuildContext detailsContext,
+  ) async {
+    final messenger = ScaffoldMessenger.of(detailsContext);
     final active = await _pedidoDaSolicitacao(request);
-    if (active == null) return;
+    if (!mounted || !detailsContext.mounted || active == null) return;
 
-    if (active.placaAgendada == null || active.placaAgendada!.isEmpty) {
+    if (active.pagamentoConfirmado) {
+      messenger.showSnackBar(
+        const SnackBar(
+          content: Text('O pagamento deste processo já está confirmado.'),
+          backgroundColor: Color(0xFF10B981),
+        ),
+      );
+      return;
+    }
+
+    if (!active.pagamentoPermitido) {
       messenger.showSnackBar(
         const SnackBar(
           content: Text(
-            'O cliente precisa agendar o dia e horário para a instalação da placa antes da confirmação.',
+            'Analise e aprove os documentos (Passo 1) antes de confirmar o pagamento.',
           ),
           backgroundColor: Color(0xFFF59E0B),
         ),
@@ -1051,12 +1604,184 @@ class _AdminKanbanPageState extends State<AdminKanbanPage> {
       return;
     }
 
+    final valorFormatado = active.valor > 0
+        ? 'R\$ ${active.valor.toStringAsFixed(2).replaceAll('.', ',')}'
+        : '';
+
+    final confirm = await showDialog<bool>(
+      context: detailsContext,
+      builder: (dialogCtx) => AlertDialog(
+        backgroundColor: const Color(0xFF0F172A),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(16),
+          side: const BorderSide(color: Color(0xFF1E293B)),
+        ),
+        title: const Row(
+          children: [
+            Icon(Icons.payments_rounded, color: Color(0xFF10B981)),
+            SizedBox(width: 8),
+            Text(
+              'Confirmar Pagamento',
+              style: TextStyle(color: Colors.white, fontSize: 16),
+            ),
+          ],
+        ),
+        content: Text(
+          'Deseja confirmar que o pagamento${valorFormatado.isNotEmpty ? " de $valorFormatado" : ""} foi recebido do cliente ${active.clienteNome}?',
+          style: const TextStyle(color: Color(0xFFCBD5E1), fontSize: 13),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogCtx).pop(false),
+            child: const Text(
+              'Cancelar',
+              style: TextStyle(color: Color(0xFFCBD5E1)),
+            ),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.of(dialogCtx).pop(true),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: const Color(0xFF10B981),
+              foregroundColor: Colors.white,
+            ),
+            child: const Text('Confirmar Recebimento'),
+          ),
+        ],
+      ),
+    );
+
+    if (confirm != true) return;
+    if (!mounted || !detailsContext.mounted) return;
+
+    try {
+      final reference = FireStoreDB.firestore
+          .collection('solicitacoes_servico')
+          .doc(request.id);
+
+      await FireStoreDB.firestore.runTransaction((transaction) async {
+        final snapshot = await transaction.get(reference);
+        if (!snapshot.exists) {
+          throw StateError('A solicitação não existe mais.');
+        }
+        final data = snapshot.data()!;
+        final rawStages = data['etapas'] as List<dynamic>? ?? [];
+        final stages = rawStages.map((rawStage) {
+          final stage = Map<String, dynamic>.from(rawStage as Map);
+          final title = (stage['titulo'] as String? ?? '').toLowerCase();
+          if (title.contains('pagamento')) {
+            return {
+              ...stage,
+              'descricao': 'Pagamento confirmado com sucesso.',
+              'dataHora': 'Concluído',
+              'concluida': true,
+              'atual': false,
+            };
+          }
+          if (title.contains('vistoria')) {
+            return {
+              ...stage,
+              'descricao':
+                  'Pagamento confirmado! Aguardando agendamento da vistoria.',
+              'dataHora': 'Agendamento liberado',
+              'concluida': false,
+              'atual': true,
+            };
+          }
+          return stage;
+        }).toList();
+
+        transaction.update(reference, {
+          'status': 'Pagamento Confirmado - Aguardando Vistoria',
+          'pagamentoConfirmado': true,
+          'pagamentoPermitido': true,
+          'observacaoPendencia': 'Pagamento confirmado com sucesso. O cliente já pode agendar a vistoria.',
+          'etapas': stages,
+          'atualizadoEm': FieldValue.serverTimestamp(),
+        });
+      });
+
+      var etapas = _atualizarEtapa(
+        active.etapas,
+        chave: 'pagamento',
+        descricao: 'Pagamento confirmado com sucesso.',
+        dataHora: 'Concluído',
+        concluida: true,
+        atual: false,
+      );
+      etapas = _atualizarEtapa(
+        etapas,
+        chave: 'vistoria',
+        descricao: 'Pagamento confirmado! Aguardando agendamento da vistoria.',
+        dataHora: 'Agendamento liberado',
+        concluida: false,
+        atual: true,
+      );
+
+      final updated = _copiarPedido(
+        active,
+        status: 'Pagamento Confirmado - Aguardando Vistoria',
+        observacaoPendencia: 'Pagamento confirmado com sucesso. O cliente já pode agendar a vistoria.',
+        pagamentoConfirmado: true,
+        etapas: etapas,
+      );
+      await _salvarPedidoDoDespachante(
+        updated,
+        feedbackContext: detailsContext.mounted ? detailsContext : null,
+      );
+
+      _refreshRequests();
+      if (!mounted || !detailsContext.mounted) return;
+      messenger.showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Pagamento confirmado! Agendamento de vistoria liberado para o cliente.',
+          ),
+          backgroundColor: Color(0xFF10B981),
+        ),
+      );
+    } catch (error) {
+      debugPrint('Erro ao confirmar pagamento manual: $error');
+      if (!mounted || !detailsContext.mounted) return;
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text('Erro ao confirmar pagamento: $error'),
+          backgroundColor: const Color(0xFFDC2626),
+        ),
+      );
+    }
+  }
+
+  Future<void> _confirmarInstalacaoPlacas(ServiceRequest request) async {
+    final messenger = ScaffoldMessenger.of(context);
+    final active = await _pedidoDaSolicitacao(request);
+    if (active == null) return;
+    final detranAprovado = active.etapas.any(
+      (etapa) =>
+          etapa.titulo.toLowerCase().contains('detran') && etapa.concluida,
+    );
+    if (!detranAprovado) {
+      messenger.showSnackBar(
+        const SnackBar(
+          content: Text(
+            'A aprovação do DETRAN é necessária antes de confirmar a instalação das placas.',
+          ),
+          backgroundColor: Color(0xFFF59E0B),
+        ),
+      );
+      return;
+    }
+
+    final placaAgendada =
+        active.placaAgendada == null || active.placaAgendada!.isEmpty
+        ? 'Realizada / Confirmada pela equipe'
+        : active.placaAgendada!;
+
     var etapas = _atualizarEtapa(
       active.etapas,
       chave: 'instalação de placas',
       descricao:
-          'Instalação das placas realizada no horário agendado (${active.placaAgendada}).',
-      dataHora: 'Concluída (${active.placaAgendada})',
+          'Instalação das placas realizada no horário agendado ($placaAgendada).',
+      dataHora: 'Concluída ($placaAgendada)',
       concluida: true,
       atual: false,
     );
@@ -1072,9 +1797,10 @@ class _AdminKanbanPageState extends State<AdminKanbanPage> {
     if (!await _salvarPedidoDoDespachante(
       _copiarPedido(
         active,
+        placaAgendada: placaAgendada,
         status: 'Placas Instaladas - Aguardando CRLV',
         observacaoPendencia:
-            'Placa instalada no horário agendado (${active.placaAgendada}). Processo pronto para emissão do CRLV digital.',
+            'Placa instalada no horário agendado ($placaAgendada). Processo pronto para emissão do CRLV digital.',
         etapas: etapas,
       ),
     )) {
@@ -1084,7 +1810,7 @@ class _AdminKanbanPageState extends State<AdminKanbanPage> {
     messenger.showSnackBar(
       SnackBar(
         content: Text(
-          'Instalação das placas confirmada para o agendamento (${active.placaAgendada})!',
+          'Instalação das placas confirmada para o agendamento ($placaAgendada) !',
         ),
         backgroundColor: const Color(0xFF10B981),
       ),
@@ -1095,22 +1821,31 @@ class _AdminKanbanPageState extends State<AdminKanbanPage> {
     final messenger = ScaffoldMessenger.of(context);
     final active = await _pedidoDaSolicitacao(request);
     if (active == null) return;
-    if (!_liberadoParaEmitirCrlv(request, active)) {
+    final pendencia = _mensagemEtapaPendente(request, active);
+    if (pendencia.isNotEmpty) {
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text('Não é possível concluir: $pendencia'),
+          backgroundColor: const Color(0xFFF59E0B),
+        ),
+      );
+      return;
+    }
+    if (!_hasCrlvDocument(active)) {
       messenger.showSnackBar(
         const SnackBar(
-          content: Text(
-            'Para primeiro emplacamento, registre o envio e a aprovação do DETRAN e confirme a instalação da placa antes de concluir.',
-          ),
+          content: Text('Emita e anexe o CRLV antes de concluir o processo.'),
           backgroundColor: Color(0xFFF59E0B),
         ),
       );
       return;
     }
-    if (active.documentosEmitidos == null ||
-        active.documentosEmitidos!.isEmpty) {
+    if (_isFirstRegistration(request) && !_hasIpvaGuide(active)) {
       messenger.showSnackBar(
         const SnackBar(
-          content: Text('Emita e anexe o CRLV antes de concluir o processo.'),
+          content: Text(
+            'A Guia de IPVA ainda está pendente. Envie o PDF emitido antes de concluir o processo.',
+          ),
           backgroundColor: Color(0xFFF59E0B),
         ),
       );
@@ -1253,6 +1988,108 @@ class _AdminKanbanPageState extends State<AdminKanbanPage> {
                       _detailRow('Placa', plate),
                       _detailRow('Protocolo OS', request.id),
                       _detailRow('Recebido em', _formatDate(request.createdAt)),
+                      StreamBuilder<OrderModel?>(
+                        stream: _pedidoDaSolicitacaoStream(request),
+                        builder: (context, snapshot) {
+                          final ord = snapshot.data;
+                          final isPago = ord?.pagamentoConfirmado == true;
+                          final isLiberado = ord?.pagamentoPermitido == true;
+                          final valor = ord?.valor ?? 0.0;
+                          final valorStr = valor > 0
+                              ? ' (R\$ ${valor.toStringAsFixed(2).replaceAll('.', ',')})'
+                              : '';
+                          return Container(
+                            margin: const EdgeInsets.only(top: 8),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 8,
+                            ),
+                            decoration: BoxDecoration(
+                              color: isPago
+                                  ? const Color(0xFF10B981)
+                                        .withValues(alpha: 0.15)
+                                  : const Color(0xFFF59E0B)
+                                        .withValues(alpha: 0.15),
+                              borderRadius: BorderRadius.circular(8),
+                              border: Border.all(
+                                color: isPago
+                                    ? const Color(0xFF10B981)
+                                          .withValues(alpha: 0.5)
+                                    : const Color(0xFFF59E0B)
+                                          .withValues(alpha: 0.5),
+                              ),
+                            ),
+                            child: Row(
+                              children: [
+                                Icon(
+                                  isPago
+                                      ? Icons.check_circle_rounded
+                                      : Icons.hourglass_top_rounded,
+                                  color: isPago
+                                      ? const Color(0xFF34D399)
+                                      : const Color(0xFFFBBF24),
+                                  size: 18,
+                                ),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        'STATUS DO PAGAMENTO',
+                                        style: TextStyle(
+                                          fontSize: 10,
+                                          fontWeight: FontWeight.bold,
+                                          letterSpacing: 0.5,
+                                          color: isPago
+                                              ? const Color(0xFF34D399)
+                                              : const Color(0xFFFBBF24),
+                                        ),
+                                      ),
+                                      const SizedBox(height: 2),
+                                      Text(
+                                        isPago
+                                            ? 'PAGO / CONFIRMADO$valorStr'
+                                            : (isLiberado
+                                                  ? 'Aguardando Pagamento do Cliente$valorStr'
+                                                  : 'Pendente — Aguardando Análise dos Documentos'),
+                                        style: TextStyle(
+                                          fontSize: 12,
+                                          fontWeight: FontWeight.bold,
+                                          color: isPago
+                                              ? Colors.white
+                                              : const Color(0xFFFDE68A),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 8,
+                                    vertical: 4,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: isPago
+                                        ? const Color(0xFF10B981)
+                                        : const Color(0xFFD97706),
+                                    borderRadius: BorderRadius.circular(6),
+                                  ),
+                                  child: Text(
+                                    isPago ? 'PAGO' : 'PENDENTE',
+                                    style: const TextStyle(
+                                      fontSize: 10,
+                                      fontWeight: FontWeight.bold,
+                                      color: Colors.white,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          );
+                        },
+                      ),
                     ],
                   ),
                 ),
@@ -1261,7 +2098,7 @@ class _AdminKanbanPageState extends State<AdminKanbanPage> {
                   const Text(
                     'Campos Adicionais:',
                     style: TextStyle(
-                      color: Color(0xFF94A3B8),
+                      color: Color(0xFFCBD5E1),
                       fontSize: 12,
                       fontWeight: FontWeight.bold,
                     ),
@@ -1416,6 +2253,98 @@ class _AdminKanbanPageState extends State<AdminKanbanPage> {
                     ),
                   ),
                 ],
+                StreamBuilder<OrderModel?>(
+                  stream: _pedidoDaSolicitacaoStream(request),
+                  builder: (context, snapshot) {
+                    final ord = snapshot.data;
+                    if (ord == null ||
+                        ord.documentosEmitidos == null ||
+                        ord.documentosEmitidos!.isEmpty) {
+                      return const SizedBox.shrink();
+                    }
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Divider(color: Color(0xFF334155), height: 24),
+                        const Text(
+                          'Documentos Emitidos / CRLV-e (Toque para Abrir/Baixar):',
+                          style: TextStyle(
+                            color: Color(0xFF10B981),
+                            fontSize: 13,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        ...ord.documentosEmitidos!.entries.map(
+                          (doc) => Container(
+                            margin: const EdgeInsets.only(bottom: 10),
+                            padding: const EdgeInsets.all(10),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFF020617),
+                              borderRadius: BorderRadius.circular(10),
+                              border: Border.all(
+                                color: const Color(0xFF10B981)
+                                    .withValues(alpha: 0.4),
+                              ),
+                            ),
+                            child: Row(
+                              children: [
+                                const Icon(
+                                  Icons.picture_as_pdf,
+                                  color: Colors.redAccent,
+                                  size: 22,
+                                ),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        doc.key,
+                                        style: const TextStyle(
+                                          fontSize: 13,
+                                          fontWeight: FontWeight.bold,
+                                          color: Colors.white,
+                                        ),
+                                      ),
+                                      Text(
+                                        'Arquivo: ${doc.value}',
+                                        style: const TextStyle(
+                                          fontSize: 11,
+                                          color: Color(0xFFCBD5E1),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                IconButton(
+                                  icon: const Icon(
+                                    Icons.open_in_new,
+                                    color: Color(0xFF34D399),
+                                    size: 18,
+                                  ),
+                                  tooltip: 'Abrir arquivo',
+                                  onPressed: () {
+                                    final path =
+                                        ord.documentosEmitidosPaths?[doc.key];
+                                    visualizarArquivoDialog(
+                                      detailsContext,
+                                      doc.key,
+                                      doc.value,
+                                      filePath: path,
+                                      protocol: ord.protocolo,
+                                    );
+                                  },
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ],
+                    );
+                  },
+                ),
                 const Divider(color: Color(0xFF334155), height: 24),
                 const Text(
                   'Controle do Despachante — Avançar Etapas do Processo:',
@@ -1439,13 +2368,12 @@ class _AdminKanbanPageState extends State<AdminKanbanPage> {
                     }
 
                     final statusLower = active?.status.toLowerCase() ?? '';
-                    final canIssueCrlv =
-                        active != null &&
-                        _liberadoParaEmitirCrlv(request, active);
 
                     final docsDone =
                         (active != null && active.pagamentoPermitido) ||
                         isDone('pagamento');
+
+                    final paymentDone = active?.pagamentoConfirmado == true;
 
                     final vistoriaReprovada = statusLower.contains(
                       'vistoria reprovada',
@@ -1461,10 +2389,11 @@ class _AdminKanbanPageState extends State<AdminKanbanPage> {
                         isDone('instalacao');
 
                     final crlvDone =
-                        (active != null &&
-                            active.documentosEmitidos?.isNotEmpty == true) ||
+                        (active != null && _hasCrlvDocument(active)) ||
                         isDone('crlv');
 
+                    final ipvaRequired = _isFirstRegistration(request);
+                    final ipvaDone = active != null && _hasIpvaGuide(active);
                     final concluidoDone = isDone('conclu');
 
                     return Column(
@@ -1472,7 +2401,7 @@ class _AdminKanbanPageState extends State<AdminKanbanPage> {
                       children: [
                         // 1. Aprovar Docs e Liberar Pagamento
                         _buildStepCheckbox(
-                          title: '1. Aprovar Docs e Liberar Pagamento',
+                          title: '1. Analisar documentos e liberar pagamento',
                           subtitle: docsDone
                               ? 'Documentos aprovados e pagamento liberado'
                               : 'Clique para analisar documentos e liberar pagamento',
@@ -1482,6 +2411,17 @@ class _AdminKanbanPageState extends State<AdminKanbanPage> {
                             final messenger = ScaffoldMessenger.of(
                               detailsContext,
                             );
+                            if (request.attachments.isEmpty) {
+                              messenger.showSnackBar(
+                                const SnackBar(
+                                  content: Text(
+                                    'O cliente precisa enviar os documentos antes da análise e liberação do pagamento.',
+                                  ),
+                                  backgroundColor: Color(0xFFDC2626),
+                                ),
+                              );
+                              return;
+                            }
                             try {
                               final reference = FireStoreDB.firestore
                                   .collection('solicitacoes_servico')
@@ -1571,34 +2511,77 @@ class _AdminKanbanPageState extends State<AdminKanbanPage> {
                           },
                         ),
 
-                        // 2. Aprovar Vistoria
+                        // 2. Confirmar Pagamento
                         _buildStepCheckbox(
-                          title: '2. Aprovar Vistoria',
-                          subtitle: vistoriaDone
-                              ? 'Vistoria aprovada'
-                              : 'Clique para aprovar a vistoria do veículo',
-                          isDone: vistoriaDone,
-                          onTap: () => _aprovarVistoria(request),
-                        ),
-                        Align(
-                          alignment: Alignment.centerLeft,
-                          child: TextButton.icon(
-                            onPressed: () => _marcarVistoriaReprovada(
-                              request,
-                              detailsContext,
-                            ),
-                            icon: const Icon(Icons.report_problem_outlined),
-                            label: const Text('Registrar vistoria reprovada'),
+                          title: '2. Confirmar pagamento',
+                          subtitle: paymentDone
+                              ? 'Pagamento confirmado com sucesso${active != null && active.valor > 0 ? " (R\$ ${active.valor.toStringAsFixed(2).replaceAll('.', ',')})" : ""}'
+                              : (docsDone
+                                    ? 'Aguardando pagamento do cliente (Clique para confirmar recebimento)'
+                                    : 'Aguardando aprovação dos documentos'),
+                          isDone: paymentDone,
+                          onTap: () => _confirmarPagamentoManual(
+                            request,
+                            detailsContext,
                           ),
                         ),
 
-                        // 3. Enviar / Confirmar DETRAN
+                        // 3. Aprovar Vistoria
                         _buildStepCheckbox(
-                          title: '3. Enviar / Confirmar DETRAN',
+                          title: '3. Aprovar vistoria',
+                          subtitle: vistoriaDone ? 'Vistoria aprovada' : 'Após confirmação do pagamento e agendamento pelo cliente',
+                          isDone: vistoriaDone,
+                          onUncheck: () => _desfazerEtapa(
+                            request,
+                            'vistoria',
+                            'Pagamento Confirmado - Aguardando Vistoria',
+                          ),
+                          onTap: () => _aprovarVistoria(request),
+                        ),
+                        Row(
+                          children: [
+                            TextButton.icon(
+                              onPressed: () => _marcarVistoriaReprovada(
+                                request,
+                                detailsContext,
+                              ),
+                              icon: const Icon(
+                                Icons.report_problem_outlined,
+                                color: Color(0xFFEF4444),
+                              ),
+                              label: const Text(
+                                'Registrar reprovada',
+                                style: TextStyle(color: Color(0xFFEF4444)),
+                              ),
+                            ),
+                            const SizedBox(width: 4),
+                            TextButton.icon(
+                              onPressed: () =>
+                                  _reagendarVistoria(request, detailsContext),
+                              icon: const Icon(
+                                Icons.edit_calendar,
+                                color: Color(0xFFF59E0B),
+                              ),
+                              label: const Text(
+                                'Alterar / Reagendar',
+                                style: TextStyle(color: Color(0xFFF59E0B)),
+                              ),
+                            ),
+                          ],
+                        ),
+
+                        // 4. Enviar / Confirmar DETRAN
+                        _buildStepCheckbox(
+                          title: '4. Enviar / Confirmar DETRAN',
                           subtitle: detranDone
                               ? 'Processo aprovado pelo DETRAN'
                               : 'Clique para confirmar aprovação no DETRAN',
                           isDone: detranDone,
+                          onUncheck: () => _desfazerEtapa(
+                            request,
+                            'detran',
+                            'Vistoria Aprovada',
+                          ),
                           onTap: () async {
                             final nav = Navigator.of(detailsContext);
                             final messenger = ScaffoldMessenger.of(
@@ -1666,235 +2649,140 @@ class _AdminKanbanPageState extends State<AdminKanbanPage> {
                           },
                         ),
 
-                        // 4. Confirmação de Instalação de Placas
+                        // 5. Confirmação de Instalação de Placas
                         _buildStepCheckbox(
-                          title: '4. Confirmação de Instalação de Placas',
+                          title: '5. Confirmação de Instalação de Placas',
                           subtitle: placasDone
                               ? 'Placas instaladas/confirmadas'
                               : 'Clique para confirmar instalação das placas',
                           isDone: placasDone,
+                          onUncheck: () => _desfazerEtapa(
+                            request,
+                            'placas',
+                            'Aprovado pelo DETRAN - agendar instalação',
+                          ),
                           onTap: () => _confirmarInstalacaoPlacas(request),
                         ),
+                        if (!placasDone)
+                          Align(
+                            alignment: Alignment.centerLeft,
+                            child: TextButton.icon(
+                              onPressed: () =>
+                                  _reagendarPlaca(request, detailsContext),
+                              icon: const Icon(
+                                Icons.edit_calendar,
+                                color: Color(0xFFF59E0B),
+                              ),
+                              label: const Text(
+                                'Alterar / Reagendar Placa',
+                                style: TextStyle(color: Color(0xFFF59E0B)),
+                              ),
+                            ),
+                          ),
                         const SizedBox(height: 8),
 
-                        // 5. Emitir CRLV-e / Anexar Documentos
+                        // 6. Emitir CRLV-e / Anexar Documentos
                         _buildStepCheckbox(
-                          title: '5. Emitir CRLV-e / Anexar Documentos',
-                          subtitle: crlvDone
-                              ? 'CRLV emitido com sucesso'
-                              : (!canIssueCrlv
-                                    ? 'Disponível após instalar a placa'
-                                    : 'Clique para emitir o CRLV'),
+                          title: '6. Emitir CRLV-e / Anexar Documentos',
+                          subtitle: crlvDone ? 'CRLV emitido com sucesso' : 'Clique para emitir o CRLV e anexar o documento',
                           isDone: crlvDone,
-                          onTap: !canIssueCrlv
-                              ? () {
-                                  ScaffoldMessenger.of(detailsContext)
-                                      .showSnackBar(
-                                        const SnackBar(
-                                          content: Text(
-                                            'Aprove o DETRAN e confirme a instalação da placa antes de emitir o CRLV.',
-                                          ),
-                                          backgroundColor: Color(0xFFF59E0B),
+                          onUncheck: () => _desfazerEtapa(
+                            request,
+                            'crlv',
+                            'Instalação de Placas Confirmada',
+                          ),
+                          onTap: () async {
+                            final act = await _pedidoDaSolicitacao(request);
+                            if (!mounted ||
+                                !detailsContext.mounted ||
+                                act == null) {
+                              return;
+                            }
+                            final pendencia = _mensagemEtapaPendente(
+                              request,
+                              act,
+                            );
+                            if (!_liberadoParaEmitirCrlv(request, act)) {
+                              ScaffoldMessenger.of(detailsContext).showSnackBar(
+                                SnackBar(
+                                  content: Text(
+                                    pendencia.isEmpty
+                                        ? 'As etapas anteriores precisam estar concluídas.'
+                                        : pendencia,
+                                  ),
+                                  backgroundColor: const Color(0xFFF59E0B),
+                                ),
+                              );
+                              return;
+                            }
+
+                            showDialog<void>(
+                              context: detailsContext,
+                              builder: (dialogCtx) => ConcluirProcessoDialog(
+                                order: act,
+                                serviceId: request.serviceId,
+                                onConfirmar:
+                                    (docsMap, docsPathsMap, docsBytesMap, _) =>
+                                        _salvarDocumentosEmitidos(
+                                          request: request,
+                                          docsMap: docsMap,
+                                          localPaths: docsPathsMap,
+                                          fileBytes: docsBytesMap,
+                                          feedbackContext: detailsContext,
                                         ),
-                                      );
-                                }
-                              : () async {
-                                  final messenger = ScaffoldMessenger.of(
-                                    detailsContext,
-                                  );
-                                  final act = await _pedidoDaSolicitacao(
-                                    request,
-                                  );
-                                  if (!mounted ||
-                                      !detailsContext.mounted ||
-                                      act == null) {
-                                    return;
-                                  }
-                                  if (!_liberadoParaEmitirCrlv(request, act)) {
-                                    messenger.showSnackBar(
-                                      const SnackBar(
-                                        content: Text(
-                                          'Aprove o DETRAN e confirme a instalação da placa antes de emitir o CRLV.',
-                                        ),
-                                        backgroundColor: Color(0xFFF59E0B),
-                                      ),
-                                    );
-                                    return;
-                                  }
-
-                                  showDialog<void>(
-                                    context: detailsContext,
-                                    builder: (dialogCtx) => ConcluirProcessoDialog(
-                                      order: act,
-                                      serviceId: request.serviceId,
-                                      onConfirmar: (docsMap, docsPathsMap, obsFinal) async {
-                                        final latest =
-                                            await _pedidoDaSolicitacao(request);
-                                        if (latest == null ||
-                                            !_liberadoParaEmitirCrlv(
-                                              request,
-                                              latest,
-                                            )) {
-                                          if (detailsContext.mounted) {
-                                            ScaffoldMessenger.of(detailsContext)
-                                                .showSnackBar(
-                                                  const SnackBar(
-                                                    content: Text(
-                                                      'O CRLV só pode ser emitido após a confirmação da instalação da placa.',
-                                                    ),
-                                                    backgroundColor: Color(
-                                                      0xFFF59E0B,
-                                                    ),
-                                                  ),
-                                                );
-                                          }
-                                          return false;
-                                        }
-                                        if (!detailsContext.mounted) {
-                                          return false;
-                                        }
-
-                                        Map<String, String> uploadedPaths;
-                                        try {
-                                          uploadedPaths =
-                                              await _uploadDocumentosEmitidos(
-                                                requestId: latest.protocolo,
-                                                docsMap: docsMap,
-                                                localPaths: docsPathsMap,
-                                              );
-                                        } catch (error) {
-                                          debugPrint(
-                                            'Falha ao enviar PDFs emitidos: $error',
-                                          );
-                                          if (detailsContext.mounted) {
-                                            ScaffoldMessenger.of(
-                                              detailsContext,
-                                            ).showSnackBar(
-                                              SnackBar(
-                                                content: Text(
-                                                  'Não foi possível enviar os PDFs emitidos: $error',
-                                                ),
-                                                backgroundColor: const Color(
-                                                  0xFFDC2626,
-                                                ),
-                                              ),
-                                            );
-                                          }
-                                          return false;
-                                        }
-                                        if (uploadedPaths.isEmpty) {
-                                          if (detailsContext.mounted) {
-                                            ScaffoldMessenger.of(detailsContext)
-                                                .showSnackBar(
-                                                  const SnackBar(
-                                                    content: Text(
-                                                      'Anexe ao menos o PDF principal do documento emitido.',
-                                                    ),
-                                                    backgroundColor: Color(
-                                                      0xFFF59E0B,
-                                                    ),
-                                                  ),
-                                                );
-                                          }
-                                          return false;
-                                        }
-
-                                        final updated = OrderModel(
-                                          protocolo: latest.protocolo,
-                                          servicoTitulo: latest.servicoTitulo,
-                                          clienteNome: latest.clienteNome,
-                                          telefoneCliente:
-                                              latest.telefoneCliente,
-                                          valor: latest.valor,
-                                          status: 'Processo Concluído',
-                                          pagamentoConfirmado:
-                                              latest.pagamentoConfirmado,
-                                          pagamentoPermitido:
-                                              latest.pagamentoPermitido,
-                                          observacaoPendencia:
-                                              obsFinal.isNotEmpty ? obsFinal : 'Serviço concluído com sucesso! Documento CRLV-e digital emitido e disponibilizado ao cliente.',
-                                          vistoriaAgendada:
-                                              latest.vistoriaAgendada,
-                                          placaAgendada: latest.placaAgendada,
-                                          documentosEmitidos: docsMap,
-                                          documentosEmitidosPaths:
-                                              uploadedPaths,
-                                          arquivos: latest.arquivos,
-                                          arquivosPaths: latest.arquivosPaths,
-                                          etapas: latest.etapas.map((stage) {
-                                            return TrackingStep(
-                                              titulo: stage.titulo,
-                                              descricao:
-                                                  stage.titulo
-                                                      .toLowerCase()
-                                                      .contains('conclu')
-                                                  ? 'Processo concluído e documentos disponibilizados.'
-                                                  : stage.titulo
-                                                        .toLowerCase()
-                                                        .contains('crlv')
-                                                  ? 'CRLV emitido e disponibilizado ao cliente.'
-                                                  : stage.descricao,
-                                              dataHora: 'Concluído',
-                                              concluida: true,
-                                              atual: false,
-                                            );
-                                          }).toList(),
-                                        );
-                                        final saved =
-                                            await _salvarPedidoDoDespachante(
-                                              updated,
-                                              feedbackContext:
-                                                  detailsContext.mounted
-                                                  ? detailsContext
-                                                  : null,
-                                            );
-                                        if (!saved) {
-                                          return false;
-                                        }
-
-                                        _refreshRequests();
-                                        if (detailsContext.mounted) {
-                                          messenger.showSnackBar(
-                                            SnackBar(
-                                              content: Text(
-                                                'CRLV emitido e Processo Concluído com sucesso! ${docsMap.length} documento(s) PDF anexado(s).',
-                                              ),
-                                              backgroundColor: const Color(
-                                                0xFF10B981,
-                                              ),
-                                            ),
-                                          );
-                                        }
-                                        return true;
-                                      },
-                                    ),
-                                  );
-                                },
+                              ),
+                            );
+                          },
                         ),
                         const SizedBox(height: 8),
 
-                        // 6. Marcar Processo como Concluído
+                        if (ipvaRequired && crlvDone && active != null) ...[
+                          _buildStepCheckbox(
+                            title: '7. Enviar Guia de IPVA (PDF)',
+                            subtitle: ipvaDone
+                                ? 'Guia de IPVA enviada ao cliente'
+                                : 'Guia pendente; envie o PDF emitido quando estiver disponível',
+                            isDone: ipvaDone,
+                            onTap: ipvaDone
+                                ? null
+                                : () => showDialog<void>(
+                                    context: detailsContext,
+                                    builder: (_) => ConcluirProcessoDialog(
+                                      order: active,
+                                      serviceId: request.serviceId,
+                                      apenasGuiaIpva: true,
+                                      onConfirmar:
+                                          (
+                                            docsMap,
+                                            docsPathsMap,
+                                            docsBytesMap,
+                                            _,
+                                          ) => _salvarDocumentosEmitidos(
+                                            request: request,
+                                            docsMap: docsMap,
+                                            localPaths: docsPathsMap,
+                                            fileBytes: docsBytesMap,
+                                            feedbackContext: detailsContext,
+                                          ),
+                                    ),
+                                  ),
+                          ),
+                          const SizedBox(height: 8),
+                        ],
+
+                        // 7. Marcar Processo como Concluído
                         _buildStepCheckbox(
-                          title: '6. Marcar Processo como Concluído',
+                          title:
+                              '${ipvaRequired ? '8' : '7'}. Marcar Processo como Concluído',
                           subtitle: concluidoDone
                               ? 'Processo concluído'
-                              : (!canIssueCrlv
+                              : (ipvaRequired && !ipvaDone
+                                    ? 'Disponível após enviar a Guia de IPVA'
+                                    : !crlvDone
                                     ? 'Disponível após emissão do CRLV'
                                     : 'Clique para encerrar e concluir o processo'),
                           isDone: concluidoDone,
-                          onTap: !canIssueCrlv
-                              ? () {
-                                  ScaffoldMessenger.of(detailsContext)
-                                      .showSnackBar(
-                                        const SnackBar(
-                                          content: Text(
-                                            'Conclua as etapas anteriores antes de encerrar o processo.',
-                                          ),
-                                          backgroundColor: Color(0xFFF59E0B),
-                                        ),
-                                      );
-                                }
-                              : () => _concluirProcesso(request),
+                          onTap: () => _concluirProcesso(request),
                         ),
                       ],
                     );
@@ -1910,7 +2798,7 @@ class _AdminKanbanPageState extends State<AdminKanbanPage> {
                     labelText: 'Escrever Observação / Pendência para o Cliente',
                     labelStyle: TextStyle(
                       fontSize: 11,
-                      color: Color(0xFF94A3B8),
+                      color: Color(0xFFCBD5E1),
                     ),
                     hintText:
                         'Ex: CNH enviada cortada, por favor envie novamente.',
@@ -2003,7 +2891,7 @@ class _AdminKanbanPageState extends State<AdminKanbanPage> {
             width: 130,
             child: Text(
               '$label:',
-              style: const TextStyle(fontSize: 12, color: Color(0xFF94A3B8)),
+              style: const TextStyle(fontSize: 12, color: Color(0xFFCBD5E1)),
             ),
           ),
           Expanded(
@@ -2048,450 +2936,604 @@ class _AdminKanbanPageState extends State<AdminKanbanPage> {
   }
 
   Widget _buildEquipeProcessCard(ServiceRequest request) {
-    final order = _activeOrder?.protocolo == request.id ? _activeOrder : null;
-    final clientName = _extractClientName(
-      request.customerName,
-      request.fields,
-      order,
-    );
-    final vehicleName = _extractVehicleName(
-      request.customerName,
-      request.fields,
-    );
-    final plate = _extractPlate(request.customerName, request.fields);
-    final cpfCnpj = _extractCpfCnpj(request.fields);
-    final email = _extractEmail(request.fields);
-    final phone = _extractPhone(request.customerPhone, request.fields, order);
+    return StreamBuilder<OrderModel?>(
+      stream: _pedidoDaSolicitacaoStream(request),
+      builder: (context, snapshot) {
+        final order =
+            snapshot.data ??
+            (_activeOrder?.protocolo == request.id ? _activeOrder : null);
+        final clientName = _extractClientName(
+          request.customerName,
+          request.fields,
+          order,
+        );
+        final vehicleName = _extractVehicleName(
+          request.customerName,
+          request.fields,
+        );
+        final plate = _extractPlate(request.customerName, request.fields);
+        final cpfCnpj = _extractCpfCnpj(request.fields);
+        final email = _extractEmail(request.fields);
+        final phone = _extractPhone(
+          request.customerPhone,
+          request.fields,
+          order,
+        );
 
-    final hasDocuments = request.attachments.isNotEmpty;
-    final paymentBadge = order == null
-        ? 'Aguardando processo'
-        : order.pagamentoConfirmado
-        ? 'Pagamento confirmado'
-        : order.pagamentoPermitido
-        ? 'Pagamento em aberto'
-        : 'Pagamento pendente';
-    final paymentColor = order?.pagamentoConfirmado == true
-        ? const Color(0xFF10B981)
-        : const Color(0xFFF59E0B);
-    final statusBadge =
-        order?.status ??
-        (hasDocuments ? 'Aguardando análise' : 'Aguardando documentos');
-    final statusColor = statusBadge.toLowerCase().contains('reprovada')
-        ? const Color(0xFFEF4444)
-        : order?.pagamentoConfirmado == true
-        ? const Color(0xFF60A5FA)
-        : const Color(0xFFFBBF24);
-    final steps = order != null && order.etapas.isNotEmpty
-        ? order.etapas.map((stage) {
-            final title = stage.titulo.toLowerCase();
-            final label = title.contains('instalação de placas')
-                ? 'Placas'
-                : title.contains('detran')
-                ? 'DETRAN'
-                : title.contains('crlv')
-                ? 'CRLV'
-                : stage.titulo;
-            return _EquipeProcessStep(
-              label: label,
-              isDone: stage.concluida,
-              isActive: stage.atual,
-            );
-          }).toList()
-        : const [
-            _EquipeProcessStep(
-              label: 'Solicitado',
-              isDone: true,
-              isActive: false,
-            ),
-            _EquipeProcessStep(
-              label: 'Pagamento',
-              isDone: false,
-              isActive: true,
-            ),
-            _EquipeProcessStep(
-              label: 'Vistoria',
-              isDone: false,
-              isActive: false,
-            ),
-            _EquipeProcessStep(label: 'Placas', isDone: false, isActive: false),
-            _EquipeProcessStep(label: 'DETRAN', isDone: false, isActive: false),
-            _EquipeProcessStep(label: 'CRLV', isDone: false, isActive: false),
-            _EquipeProcessStep(
-              label: 'Concluído',
-              isDone: false,
-              isActive: false,
-            ),
-          ];
-    final progress = order == null || order.etapas.isEmpty
-        ? 0.1
-        : (order.etapas.where((stage) => stage.concluida).length /
-                  order.etapas.length)
-              .clamp(0.08, 1.0)
-              .toDouble();
-    final previsao = order?.vistoriaAgendada ?? 'Aguardando vistoria';
-    final plateStage = order?.etapas.where(
-      (stage) => stage.titulo.toLowerCase().contains('placas'),
-    );
-    final plateStep = plateStage == null || plateStage.isEmpty
-        ? null
-        : plateStage.first;
-    final firstRegistration = request.serviceId.startsWith('1_emplacamento');
-    final plateStatus =
-        plateStep?.descricao.toLowerCase().contains('dispensada') == true
-        ? 'Sem troca de placas'
-        : plateStep?.concluida == true
-        ? 'Placas instaladas'
-        : firstRegistration
-        ? 'Instalação de placas obrigatória'
-        : plateStep?.descricao.toLowerCase().contains('necessária') == true
-        ? 'Troca de placa pendente'
-        : 'Troca de placa: definir após vistoria';
-    final plateColor = plateStep?.concluida == true
-        ? const Color(0xFF10B981)
-        : const Color(0xFFF59E0B);
+        final hasDocuments = request.attachments.isNotEmpty;
+        final paymentBadge = order == null
+            ? 'Aguardando processo'
+            : order.pagamentoConfirmado
+            ? 'Pagamento confirmado'
+            : order.pagamentoPermitido
+            ? 'Pagamento em aberto'
+            : 'Pagamento pendente';
+        final paymentColor = order?.pagamentoConfirmado == true
+            ? const Color(0xFF10B981)
+            : const Color(0xFFF59E0B);
+        final statusBadge =
+            order?.status ??
+            (hasDocuments ? 'Aguardando análise' : 'Aguardando documentos');
+        final statusColor = statusBadge.toLowerCase().contains('reprovada')
+            ? const Color(0xFFEF4444)
+            : order?.pagamentoConfirmado == true
+            ? const Color(0xFF60A5FA)
+            : const Color(0xFFFBBF24);
+        final steps = order != null && order.etapas.isNotEmpty
+            ? order.etapas.map((stage) {
+                final title = stage.titulo.toLowerCase();
+                final label = title.contains('instalação de placas')
+                    ? 'Placas'
+                    : title.contains('detran')
+                    ? 'DETRAN'
+                    : title.contains('crlv')
+                    ? 'CRLV'
+                    : stage.titulo;
+                return _EquipeProcessStep(
+                  label: label,
+                  isDone: stage.concluida,
+                  isActive: stage.atual,
+                );
+              }).toList()
+            : const [
+                _EquipeProcessStep(
+                  label: 'Solicitado',
+                  isDone: true,
+                  isActive: false,
+                ),
+                _EquipeProcessStep(
+                  label: 'Pagamento',
+                  isDone: false,
+                  isActive: true,
+                ),
+                _EquipeProcessStep(
+                  label: 'Vistoria',
+                  isDone: false,
+                  isActive: false,
+                ),
+                _EquipeProcessStep(
+                  label: 'Placas',
+                  isDone: false,
+                  isActive: false,
+                ),
+                _EquipeProcessStep(
+                  label: 'DETRAN',
+                  isDone: false,
+                  isActive: false,
+                ),
+                _EquipeProcessStep(
+                  label: 'CRLV',
+                  isDone: false,
+                  isActive: false,
+                ),
+                _EquipeProcessStep(
+                  label: 'Concluído',
+                  isDone: false,
+                  isActive: false,
+                ),
+              ];
+        final progress = order == null || order.etapas.isEmpty
+            ? 0.1
+            : (order.etapas.where((stage) => stage.concluida).length /
+                      order.etapas.length)
+                  .clamp(0.08, 1.0)
+                  .toDouble();
+        final previsao = order?.vistoriaAgendada ?? 'Aguardando vistoria';
+        final plateStage = order?.etapas.where(
+          (stage) => stage.titulo.toLowerCase().contains('placas'),
+        );
+        final plateStep = plateStage == null || plateStage.isEmpty
+            ? null
+            : plateStage.first;
+        final firstRegistration = request.serviceId.startsWith(
+          '1_emplacamento',
+        );
+        final plateStatus =
+            plateStep?.descricao.toLowerCase().contains('dispensada') == true
+            ? 'Sem troca de placas'
+            : plateStep?.concluida == true
+            ? 'Placas instaladas'
+            : firstRegistration
+            ? 'Instalação de placas obrigatória'
+            : plateStep?.descricao.toLowerCase().contains('necessária') == true
+            ? 'Troca de placa pendente'
+            : 'Troca de placa: definir após vistoria';
+        final plateColor = plateStep?.concluida == true
+            ? const Color(0xFF10B981)
+            : const Color(0xFFF59E0B);
 
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.all(20),
-      margin: const EdgeInsets.only(bottom: 14),
-      decoration: BoxDecoration(
-        color: const Color(0xFF0A1124),
-        borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: const Color(0xFF1E293B), width: 1.2),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: 0.35),
-            blurRadius: 18,
-            offset: const Offset(0, 6),
+        return Container(
+          width: double.infinity,
+          padding: const EdgeInsets.all(20),
+          margin: const EdgeInsets.only(bottom: 14),
+          decoration: BoxDecoration(
+            color: const Color(0xFF0A1124),
+            borderRadius: BorderRadius.circular(20),
+            border: Border.all(color: const Color(0xFF1E293B), width: 1.2),
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withValues(alpha: 0.35),
+                blurRadius: 18,
+                offset: const Offset(0, 6),
+              ),
+            ],
           ),
-        ],
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
+          child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Expanded(
-                child: Wrap(
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  spacing: 10,
-                  runSpacing: 6,
-                  children: [
-                    Text(
-                      request.serviceName,
-                      style: const TextStyle(
-                        fontSize: 18,
-                        fontWeight: FontWeight.bold,
-                        color: Colors.white,
-                      ),
-                    ),
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 4,
-                      ),
-                      decoration: BoxDecoration(
-                        color: statusColor.withValues(alpha: 0.15),
-                        borderRadius: BorderRadius.circular(8),
-                        border: Border.all(
-                          color: statusColor.withValues(alpha: 0.5),
-                        ),
-                      ),
-                      child: Text(
-                        statusBadge,
-                        style: TextStyle(
-                          fontSize: 11,
-                          fontWeight: FontWeight.w700,
-                          color: statusColor,
-                          letterSpacing: 0.2,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 10,
-                  vertical: 4,
-                ),
-                decoration: BoxDecoration(
-                  color: const Color(0xFF1E293B).withValues(alpha: 0.8),
-                  borderRadius: BorderRadius.circular(6),
-                ),
-                child: Text(
-                  request.id,
-                  style: const TextStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.bold,
-                    color: Color(0xFF64748B),
-                  ),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 10),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              _statusPill(
-                label: paymentBadge,
-                color: paymentColor,
-                icon: Icons.payments_rounded,
-              ),
-              _statusPill(
-                label: 'Vistoria: $previsao',
-                color: const Color(0xFF38BDF8),
-                icon: Icons.event_available_rounded,
-              ),
-              _statusPill(
-                label: plateStatus,
-                color: plateColor,
-                icon: Icons.directions_car_filled_rounded,
-              ),
-            ],
-          ),
-          const SizedBox(height: 12),
-          // Bloco Destacado de Identificação do Cliente e Veículo
-          Container(
-            padding: const EdgeInsets.all(12),
-            decoration: BoxDecoration(
-              color: const Color(0xFF050B14),
-              borderRadius: BorderRadius.circular(12),
-              border: Border.all(color: const Color(0xFF1E293B)),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    const Icon(
-                      Icons.person_outline_rounded,
-                      color: Color(0xFF60A5FA),
-                      size: 18,
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        clientName,
-                        style: const TextStyle(
-                          fontSize: 14,
-                          fontWeight: FontWeight.bold,
-                          color: Colors.white,
-                        ),
-                      ),
-                    ),
-                    if (cpfCnpj.isNotEmpty)
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 8,
-                          vertical: 2,
-                        ),
-                        decoration: BoxDecoration(
-                          color: const Color(0xFF1E293B),
-                          borderRadius: BorderRadius.circular(6),
-                        ),
-                        child: Text(
-                          'CPF/CNPJ: $cpfCnpj',
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(
+                    child: Wrap(
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      spacing: 10,
+                      runSpacing: 6,
+                      children: [
+                        Text(
+                          request.serviceName,
                           style: const TextStyle(
-                            fontSize: 11,
-                            color: Color(0xFF94A3B8),
-                            fontWeight: FontWeight.w500,
+                            fontSize: 18,
+                            fontWeight: FontWeight.bold,
+                            color: Colors.white,
                           ),
                         ),
-                      ),
-                  ],
-                ),
-                const SizedBox(height: 6),
-                Row(
-                  children: [
-                    const Icon(
-                      Icons.phone_outlined,
-                      color: Color(0xFF34D399),
-                      size: 15,
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 4,
+                          ),
+                          decoration: BoxDecoration(
+                            color: statusColor.withValues(alpha: 0.15),
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(
+                              color: statusColor.withValues(alpha: 0.5),
+                            ),
+                          ),
+                          child: Text(
+                            statusBadge,
+                            style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w700,
+                              color: statusColor,
+                              letterSpacing: 0.2,
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
-                    const SizedBox(width: 6),
-                    Text(
-                      phone,
+                  ),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 4,
+                    ),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF1E293B).withValues(alpha: 0.8),
+                      borderRadius: BorderRadius.circular(6),
+                    ),
+                    child: Text(
+                      request.id,
                       style: const TextStyle(
                         fontSize: 12,
-                        color: Color(0xFFCBD5E1),
+                        fontWeight: FontWeight.bold,
+                        color: Color(0xFF64748B),
                       ),
                     ),
-                    if (email.isNotEmpty) ...[
-                      const SizedBox(width: 12),
-                      const Icon(
-                        Icons.email_outlined,
-                        color: Color(0xFF818CF8),
-                        size: 15,
-                      ),
-                      const SizedBox(width: 6),
-                      Expanded(
-                        child: Text(
-                          email,
-                          overflow: TextOverflow.ellipsis,
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  _statusPill(
+                    label: paymentBadge,
+                    color: paymentColor,
+                    icon: Icons.payments_rounded,
+                  ),
+                  _statusPill(
+                    label: 'Vistoria: $previsao',
+                    color: const Color(0xFF38BDF8),
+                    icon: Icons.event_available_rounded,
+                  ),
+                  _statusPill(
+                    label: plateStatus,
+                    color: plateColor,
+                    icon: Icons.directions_car_filled_rounded,
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              // Bloco Destacado de Identificação do Cliente e Veículo
+              Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF050B14),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: const Color(0xFF1E293B)),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        const Icon(
+                          Icons.person_outline_rounded,
+                          color: Color(0xFF60A5FA),
+                          size: 18,
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            clientName,
+                            style: const TextStyle(
+                              fontSize: 14,
+                              fontWeight: FontWeight.bold,
+                              color: Colors.white,
+                            ),
+                          ),
+                        ),
+                        if (cpfCnpj.isNotEmpty)
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 2,
+                            ),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFF1E293B),
+                              borderRadius: BorderRadius.circular(6),
+                            ),
+                            child: Text(
+                              'CPF/CNPJ: $cpfCnpj',
+                              style: const TextStyle(
+                                fontSize: 11,
+                                color: Color(0xFFCBD5E1),
+                                fontWeight: FontWeight.w500,
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    Row(
+                      children: [
+                        const Icon(
+                          Icons.phone_outlined,
+                          color: Color(0xFF34D399),
+                          size: 15,
+                        ),
+                        const SizedBox(width: 6),
+                        Text(
+                          phone,
                           style: const TextStyle(
                             fontSize: 12,
                             color: Color(0xFFCBD5E1),
                           ),
                         ),
-                      ),
-                    ],
-                  ],
-                ),
-                const SizedBox(height: 8),
-                const Divider(color: Color(0xFF1E293B), height: 1),
-                const SizedBox(height: 8),
-                Row(
-                  children: [
-                    const Icon(
-                      Icons.directions_car_outlined,
-                      color: Color(0xFFF59E0B),
-                      size: 16,
-                    ),
-                    const SizedBox(width: 6),
-                    Expanded(
-                      child: Text(
-                        'Veículo: $vehicleName',
-                        style: const TextStyle(
-                          fontSize: 12,
-                          color: Color(0xFF94A3B8),
-                          fontWeight: FontWeight.w500,
-                        ),
-                      ),
-                    ),
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 8,
-                        vertical: 3,
-                      ),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFF1E293B),
-                        borderRadius: BorderRadius.circular(6),
-                        border: Border.all(color: const Color(0xFF334155)),
-                      ),
-                      child: Text(
-                        'Placa: $plate',
-                        style: const TextStyle(
-                          fontSize: 11,
-                          fontWeight: FontWeight.bold,
-                          color: Color(0xFFF8FAFC),
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 18),
-          const Divider(color: Color(0xFF1E293B), height: 1, thickness: 1),
-          const SizedBox(height: 18),
-          LayoutBuilder(
-            builder: (context, constraints) {
-              return Container(
-                height: 6,
-                width: double.infinity,
-                decoration: BoxDecoration(
-                  color: const Color(0xFF1E293B),
-                  borderRadius: BorderRadius.circular(3),
-                ),
-                child: Align(
-                  alignment: Alignment.centerLeft,
-                  child: Container(
-                    height: 6,
-                    width: constraints.maxWidth * progress.clamp(0.0, 1.0),
-                    decoration: BoxDecoration(
-                      gradient: const LinearGradient(
-                        colors: [
-                          Color(0xFF2563EB),
-                          Color(0xFF06B6D4),
-                          Color(0xFF10B981),
+                        if (email.isNotEmpty) ...[
+                          const SizedBox(width: 12),
+                          const Icon(
+                            Icons.email_outlined,
+                            color: Color(0xFF818CF8),
+                            size: 15,
+                          ),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Text(
+                              email,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontSize: 12,
+                                color: Color(0xFFCBD5E1),
+                              ),
+                            ),
+                          ),
                         ],
-                      ),
-                      borderRadius: BorderRadius.circular(3),
+                      ],
                     ),
-                  ),
-                ),
-              );
-            },
-          ),
-          const SizedBox(height: 20),
-          SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            child: Row(
-              children: steps.map((s) => _buildEquipeStepItem(s)).toList(),
-            ),
-          ),
-          const SizedBox(height: 24),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-            decoration: BoxDecoration(
-              color: const Color(0xFF050B14),
-              borderRadius: BorderRadius.circular(12),
-              border: Border.all(
-                color: const Color(0xFF1E293B).withValues(alpha: 0.8),
-              ),
-            ),
-            child: Row(
-              children: [
-                const Icon(
-                  Icons.access_time_filled,
-                  color: Color(0xFFF59E0B),
-                  size: 16,
-                ),
-                const SizedBox(width: 8),
-                const Text(
-                  'Previsão: ',
-                  style: TextStyle(
-                    fontSize: 13,
-                    color: Color(0xFFCBD5E1),
-                    fontWeight: FontWeight.w500,
-                  ),
-                ),
-                Text(
-                  previsao,
-                  style: const TextStyle(
-                    fontSize: 13,
-                    color: Colors.white,
-                    fontWeight: FontWeight.bold,
-                  ),
-                ),
-                const Spacer(),
-                InkWell(
-                  onTap: () => _showDetails(request),
-                  borderRadius: BorderRadius.circular(6),
-                  child: const Padding(
-                    padding: EdgeInsets.symmetric(horizontal: 4, vertical: 2),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
+                    const SizedBox(height: 8),
+                    const Divider(color: Color(0xFF1E293B), height: 1),
+                    const SizedBox(height: 8),
+                    Row(
                       children: [
-                        Text(
-                          'Detalhes',
-                          style: TextStyle(
-                            color: Color(0xFF38BDF8),
-                            fontSize: 13,
-                            fontWeight: FontWeight.bold,
+                        const Icon(
+                          Icons.directions_car_outlined,
+                          color: Color(0xFFF59E0B),
+                          size: 16,
+                        ),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: Text(
+                            'Veículo: $vehicleName',
+                            style: const TextStyle(
+                              fontSize: 12,
+                              color: Color(0xFFCBD5E1),
+                              fontWeight: FontWeight.w500,
+                            ),
                           ),
                         ),
-                        SizedBox(width: 3),
-                        Icon(
-                          Icons.chevron_right,
-                          color: Color(0xFF38BDF8),
-                          size: 16,
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 3,
+                          ),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFF1E293B),
+                            borderRadius: BorderRadius.circular(6),
+                            border: Border.all(color: const Color(0xFF334155)),
+                          ),
+                          child: Text(
+                            'Placa: $plate',
+                            style: const TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.bold,
+                              color: Color(0xFFF8FAFC),
+                            ),
+                          ),
                         ),
                       ],
                     ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 18),
+              const Divider(color: Color(0xFF1E293B), height: 1, thickness: 1),
+              const SizedBox(height: 18),
+              LayoutBuilder(
+                builder: (context, constraints) {
+                  return Container(
+                    height: 6,
+                    width: double.infinity,
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF1E293B),
+                      borderRadius: BorderRadius.circular(3),
+                    ),
+                    child: Align(
+                      alignment: Alignment.centerLeft,
+                      child: Container(
+                        height: 6,
+                        width: constraints.maxWidth * progress.clamp(0.0, 1.0),
+                        decoration: BoxDecoration(
+                          gradient: const LinearGradient(
+                            colors: [
+                              Color(0xFF2563EB),
+                              Color(0xFF06B6D4),
+                              Color(0xFF10B981),
+                            ],
+                          ),
+                          borderRadius: BorderRadius.circular(3),
+                        ),
+                      ),
+                    ),
+                  );
+                },
+              ),
+              const SizedBox(height: 20),
+              SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Row(
+                  children: steps.map((s) => _buildEquipeStepItem(s)).toList(),
+                ),
+              ),
+              const SizedBox(height: 20),
+              if (order?.vistoriaAgendada != null &&
+                  order!.vistoriaAgendada!.isNotEmpty) ...[
+                Container(
+                  margin: const EdgeInsets.only(bottom: 8),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 8,
+                  ),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF10B981).withValues(alpha: 0.1),
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(
+                      color: const Color(0xFF10B981).withValues(alpha: 0.3),
+                    ),
+                  ),
+                  child: Row(
+                    children: [
+                      const Icon(
+                        Icons.event,
+                        color: Color(0xFF34D399),
+                        size: 14,
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          'Vistoria Agendada: ${order.vistoriaAgendada}',
+                          style: const TextStyle(
+                            fontSize: 12,
+                            color: Color(0xFF34D399),
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
                 ),
               ],
-            ),
+              if (order?.placaAgendada != null &&
+                  order!.placaAgendada!.isNotEmpty) ...[
+                Container(
+                  margin: const EdgeInsets.only(bottom: 8),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 8,
+                  ),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF2563EB).withValues(alpha: 0.1),
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(
+                      color: const Color(0xFF2563EB).withValues(alpha: 0.3),
+                    ),
+                  ),
+                  child: Row(
+                    children: [
+                      const Icon(
+                        Icons.directions_car,
+                        color: Color(0xFF60A5FA),
+                        size: 14,
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          'Instalação de Placas Agendada: ${order.placaAgendada}',
+                          style: const TextStyle(
+                            fontSize: 12,
+                            color: Color(0xFF60A5FA),
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+              Container(
+                margin: const EdgeInsets.only(bottom: 12),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 8,
+                ),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF3B82F6).withValues(alpha: 0.1),
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(
+                    color: const Color(0xFF3B82F6).withValues(alpha: 0.3),
+                  ),
+                ),
+                child: Row(
+                  children: [
+                    const Icon(
+                      Icons.arrow_forward_ios,
+                      color: Color(0xFF93C5FD),
+                      size: 12,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        () {
+                          final activeStep = order?.etapas.firstWhere(
+                            (e) => e.atual,
+                            orElse: () => order.etapas.isNotEmpty
+                                ? order.etapas.last
+                                : TrackingStep(
+                                    titulo: 'Em andamento',
+                                    descricao: '',
+                                    dataHora: '',
+                                    concluida: false,
+                                    atual: true,
+                                  ),
+                          );
+                          return 'Próximo passo: ${activeStep?.titulo ?? 'Análise'} — ${activeStep?.descricao ?? 'Aguardando andamento'}';
+                        }(),
+                        style: const TextStyle(
+                          fontSize: 12,
+                          color: Color(0xFFBFDBFE),
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 12),
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 16,
+                  vertical: 12,
+                ),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF050B14),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(
+                    color: const Color(0xFF1E293B).withValues(alpha: 0.8),
+                  ),
+                ),
+                child: Row(
+                  children: [
+                    const Icon(
+                      Icons.access_time_filled,
+                      color: Color(0xFFF59E0B),
+                      size: 16,
+                    ),
+                    const SizedBox(width: 8),
+                    const Text(
+                      'Previsão: ',
+                      style: TextStyle(
+                        fontSize: 13,
+                        color: Color(0xFFCBD5E1),
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                    Text(
+                      previsao,
+                      style: const TextStyle(
+                        fontSize: 13,
+                        color: Colors.white,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                    const Spacer(),
+                    InkWell(
+                      onTap: () => _showDetails(request),
+                      borderRadius: BorderRadius.circular(6),
+                      child: const Padding(
+                        padding: EdgeInsets.symmetric(
+                          horizontal: 4,
+                          vertical: 2,
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              'Detalhes',
+                              style: TextStyle(
+                                color: Color(0xFF38BDF8),
+                                fontSize: 13,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                            SizedBox(width: 3),
+                            Icon(
+                              Icons.chevron_right,
+                              color: Color(0xFF38BDF8),
+                              size: 16,
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
           ),
-        ],
-      ),
+        );
+      },
     );
   }
 
@@ -2637,7 +3679,7 @@ class _AdminKanbanPageState extends State<AdminKanbanPage> {
                         ElevatedButton.icon(
                           onPressed: () => setState(() => _adminViewMode = 1),
                           icon: const Icon(Icons.calendar_month, size: 14),
-                          label: const Text('Agenda / Vistorias'),
+                          label: const Text('Calendário de Agendamentos'),
                           style: ElevatedButton.styleFrom(
                             backgroundColor: _adminViewMode == 1
                                 ? const Color(0xFF2563EB)
@@ -2661,7 +3703,7 @@ class _AdminKanbanPageState extends State<AdminKanbanPage> {
                     ),
                     const SizedBox(height: 16),
                     if (_adminViewMode == 1)
-                      _buildAgendaVistorias(filteredRequests)
+                      _buildAgendaVistorias(_filterAgendaRequests(requests))
                     else ...[
                       if (requests.isEmpty)
                         Container(
@@ -2693,7 +3735,7 @@ class _AdminKanbanPageState extends State<AdminKanbanPage> {
                                 'Quando os clientes enviarem novos serviços pelo Portal do Cliente, eles aparecerão aqui em tempo real.',
                                 textAlign: TextAlign.center,
                                 style: TextStyle(
-                                  color: Color(0xFF94A3B8),
+                                  color: Color(0xFFCBD5E1),
                                   fontSize: 12,
                                 ),
                               ),
@@ -2713,7 +3755,7 @@ class _AdminKanbanPageState extends State<AdminKanbanPage> {
                             child: Text(
                               'Nenhum processo encontrado para a busca realizada.',
                               style: TextStyle(
-                                color: Color(0xFF94A3B8),
+                                color: Color(0xFFCBD5E1),
                                 fontSize: 12,
                               ),
                             ),
@@ -2792,42 +3834,62 @@ class _AdminKanbanPageState extends State<AdminKanbanPage> {
     Color baseColor,
   ) {
     return Container(
-      padding: const EdgeInsets.all(14),
+      padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
         color: const Color(0xFF0F172A),
-        borderRadius: BorderRadius.circular(16),
+        borderRadius: BorderRadius.circular(18),
         border: Border.all(color: const Color(0xFF1E293B)),
+        boxShadow: const [
+          BoxShadow(
+            color: Colors.black38,
+            blurRadius: 12,
+            offset: Offset(0, 4),
+          ),
+        ],
       ),
       child: Row(
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Text(
-                title,
-                style: const TextStyle(fontSize: 11, color: Color(0xFF94A3B8)),
-              ),
-              const SizedBox(height: 4),
-              Text(
-                value,
-                style: TextStyle(
-                  fontSize: 20,
-                  fontWeight: FontWeight.w900,
-                  color: valColor,
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Text(
+                  title,
+                  style: const TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
+                    color: Color(0xFFCBD5E1),
+                  ),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                 ),
-              ),
-            ],
+                const SizedBox(height: 6),
+                Text(
+                  value,
+                  style: TextStyle(
+                    fontSize: 22,
+                    fontWeight: FontWeight.w900,
+                    color: valColor,
+                    letterSpacing: -0.5,
+                  ),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ],
+            ),
           ),
+          const SizedBox(width: 8),
           Container(
-            width: 40,
-            height: 40,
+            width: 44,
+            height: 44,
             decoration: BoxDecoration(
               color: baseColor.withValues(alpha: 0.15),
-              borderRadius: BorderRadius.circular(12),
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: baseColor.withValues(alpha: 0.3)),
             ),
-            child: Icon(icon, color: baseColor, size: 20),
+            child: Icon(icon, color: baseColor, size: 22),
           ),
         ],
       ),
@@ -2855,7 +3917,7 @@ class _AdminKanbanPageState extends State<AdminKanbanPage> {
             Icon(
               icon,
               size: 14,
-              color: selected ? Colors.white : const Color(0xFF94A3B8),
+              color: selected ? Colors.white : const Color(0xFFCBD5E1),
             ),
             const SizedBox(width: 6),
             Text(
@@ -2863,7 +3925,7 @@ class _AdminKanbanPageState extends State<AdminKanbanPage> {
               style: TextStyle(
                 fontSize: 11,
                 fontWeight: selected ? FontWeight.bold : FontWeight.w500,
-                color: selected ? Colors.white : const Color(0xFF94A3B8),
+                color: selected ? Colors.white : const Color(0xFFCBD5E1),
               ),
             ),
           ],
@@ -2974,6 +4036,39 @@ class _AdminKanbanPageState extends State<AdminKanbanPage> {
   }
 
   Widget _buildAgendaVistorias(List<ServiceRequest> requests) {
+    const monthNames = [
+      'Janeiro',
+      'Fevereiro',
+      'Março',
+      'Abril',
+      'Maio',
+      'Junho',
+      'Julho',
+      'Agosto',
+      'Setembro',
+      'Outubro',
+      'Novembro',
+      'Dezembro',
+    ];
+    const weekDays = ['Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb', 'Dom'];
+    final appointments = _agendaAppointments(requests);
+    final selectedAppointments = appointments
+        .where(
+          (appointment) =>
+              _isSameDay(appointment.scheduledAt, _agendaSelectedDate),
+        )
+        .toList();
+    final firstOfMonth = DateTime(
+      _agendaDisplayedMonth.year,
+      _agendaDisplayedMonth.month,
+    );
+    final dayOffset = firstOfMonth.weekday - 1;
+    final daysInMonth = DateUtils.getDaysInMonth(
+      _agendaDisplayedMonth.year,
+      _agendaDisplayedMonth.month,
+    );
+    final cellCount = ((dayOffset + daysInMonth + 6) ~/ 7) * 7;
+
     return Container(
       width: double.infinity,
       padding: const EdgeInsets.all(20),
@@ -2985,176 +4080,258 @@ class _AdminKanbanPageState extends State<AdminKanbanPage> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          const Text(
+            'Agenda de Vistorias e Instalação de Placas',
+            style: TextStyle(
+              fontSize: 16,
+              fontWeight: FontWeight.bold,
+              color: Colors.white,
+            ),
+          ),
+          const SizedBox(height: 12),
+          Wrap(
+            spacing: 16,
+            runSpacing: 8,
+            children: [
+              _agendaLegend(color: const Color(0xFF60A5FA), label: 'Vistoria'),
+              _agendaLegend(
+                color: const Color(0xFF34D399),
+                label: 'Instalação de placas',
+              ),
+            ],
+          ),
           Row(
             children: [
-              const Icon(
-                Icons.calendar_month,
-                color: Color(0xFF60A5FA),
-                size: 22,
+              IconButton(
+                onPressed: () {
+                  setState(() {
+                    _agendaDisplayedMonth = DateTime(
+                      _agendaDisplayedMonth.year,
+                      _agendaDisplayedMonth.month - 1,
+                    );
+                    _agendaSelectedDate = _agendaDisplayedMonth;
+                  });
+                },
+                icon: const Icon(Icons.chevron_left, color: Colors.white),
+                tooltip: 'Mês anterior',
               ),
-              const SizedBox(width: 10),
-              const Text(
-                'Agenda de Vistorias e Agendamentos',
-                style: TextStyle(
-                  fontSize: 16,
-                  fontWeight: FontWeight.bold,
-                  color: Colors.white,
-                ),
-              ),
-              const Spacer(),
-              Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 10,
-                  vertical: 4,
-                ),
-                decoration: BoxDecoration(
-                  color: const Color(0xFF2563EB).withValues(alpha: 0.2),
-                  borderRadius: BorderRadius.circular(8),
-                ),
-                child: const Text(
-                  'Tempo Real',
-                  style: TextStyle(
-                    fontSize: 11,
-                    color: Color(0xFF60A5FA),
+              Expanded(
+                child: Text(
+                  '${monthNames[_agendaDisplayedMonth.month - 1]} ${_agendaDisplayedMonth.year}',
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 15,
                     fontWeight: FontWeight.bold,
                   ),
                 ),
               ),
+              IconButton(
+                onPressed: () {
+                  setState(() {
+                    _agendaDisplayedMonth = DateTime(
+                      _agendaDisplayedMonth.year,
+                      _agendaDisplayedMonth.month + 1,
+                    );
+                    _agendaSelectedDate = _agendaDisplayedMonth;
+                  });
+                },
+                icon: const Icon(Icons.chevron_right, color: Colors.white),
+                tooltip: 'Próximo mês',
+              ),
             ],
           ),
-          const SizedBox(height: 16),
-          const Text(
-            'Visualize abaixo todas as solicitações e agendamentos de vistoria cadastrados pelos clientes:',
-            style: TextStyle(fontSize: 12, color: Color(0xFF94A3B8)),
+          Row(
+            children: weekDays
+                .map(
+                  (day) => Expanded(
+                    child: Center(
+                      child: Text(
+                        day,
+                        style: const TextStyle(
+                          color: Color(0xFFCBD5E1),
+                          fontSize: 11,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                    ),
+                  ),
+                )
+                .toList(),
           ),
-          const SizedBox(height: 16),
-          if (requests.isEmpty)
-            const Padding(
-              padding: EdgeInsets.all(24),
-              child: Center(
-                child: Text(
-                  'Nenhum agendamento encontrado.',
-                  style: TextStyle(color: Color(0xFF94A3B8)),
+          GridView.builder(
+            shrinkWrap: true,
+            physics: const NeverScrollableScrollPhysics(),
+            itemCount: cellCount,
+            gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+              crossAxisCount: 7,
+              mainAxisExtent: 48,
+            ),
+            itemBuilder: (context, index) {
+              final day = index - dayOffset + 1;
+              if (day < 1 || day > daysInMonth) {
+                return const SizedBox.shrink();
+              }
+              final date = DateTime(
+                _agendaDisplayedMonth.year,
+                _agendaDisplayedMonth.month,
+                day,
+              );
+              final dayAppointments = appointments
+                  .where(
+                    (appointment) => _isSameDay(appointment.scheduledAt, date),
+                  )
+                  .toList();
+              final selected = _isSameDay(date, _agendaSelectedDate);
+              return InkWell(
+                onTap: () => setState(() => _agendaSelectedDate = date),
+                borderRadius: BorderRadius.circular(8),
+                child: Container(
+                  margin: const EdgeInsets.all(2),
+                  decoration: BoxDecoration(
+                    color: selected
+                        ? const Color(0xFF2563EB).withValues(alpha: 0.28)
+                        : Colors.transparent,
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(
+                      color: selected
+                          ? const Color(0xFF60A5FA)
+                          : Colors.transparent,
+                    ),
+                  ),
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Text(
+                        '$day',
+                        style: TextStyle(
+                          color: selected
+                              ? Colors.white
+                              : const Color(0xFFCBD5E1),
+                          fontSize: 12,
+                          fontWeight: selected
+                              ? FontWeight.bold
+                              : FontWeight.normal,
+                        ),
+                      ),
+                      if (dayAppointments.isNotEmpty)
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: dayAppointments
+                              .take(3)
+                              .map(
+                                (appointment) => Container(
+                                  width: 5,
+                                  height: 5,
+                                  margin: const EdgeInsets.symmetric(
+                                    horizontal: 1,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: appointment.color,
+                                    shape: BoxShape.circle,
+                                  ),
+                                ),
+                              )
+                              .toList(),
+                        ),
+                    ],
+                  ),
                 ),
-              ),
+              );
+            },
+          ),
+          const Divider(color: Color(0xFF334155), height: 24),
+          Text(
+            'Agendamentos de ${_formatDate(_agendaSelectedDate).split(' ').first}',
+            style: const TextStyle(
+              color: Colors.white,
+              fontSize: 14,
+              fontWeight: FontWeight.bold,
+            ),
+          ),
+          const SizedBox(height: 12),
+          if (appointments.isEmpty)
+            const Text(
+              'Ainda não há horários de vistoria ou instalação de placas.',
+              style: TextStyle(color: Color(0xFFCBD5E1), fontSize: 12),
+            )
+          else if (selectedAppointments.isEmpty)
+            const Text(
+              'Nenhum horário marcado para este dia.',
+              style: TextStyle(color: Color(0xFFCBD5E1), fontSize: 12),
             )
           else
-            ...requests.map((req) {
-              final order = _activeOrder?.protocolo == req.id
-                  ? _activeOrder
-                  : null;
+            ...selectedAppointments.map((appointment) {
+              final request = appointment.request;
               final clientName = _extractClientName(
-                req.customerName,
-                req.fields,
-                order,
+                request.customerName,
+                request.fields,
+                null,
               );
               final vehicleName = _extractVehicleName(
-                req.customerName,
-                req.fields,
+                request.customerName,
+                request.fields,
               );
-              final plate = _extractPlate(req.customerName, req.fields);
-              final cpfCnpj = _extractCpfCnpj(req.fields);
-              final phone = _extractPhone(req.customerPhone, req.fields, order);
-
+              final plate = _extractPlate(request.customerName, request.fields);
+              final time =
+                  '${appointment.scheduledAt.hour.toString().padLeft(2, '0')}:${appointment.scheduledAt.minute.toString().padLeft(2, '0')}';
               return Container(
-                margin: const EdgeInsets.only(bottom: 12),
-                padding: const EdgeInsets.all(16),
+                margin: const EdgeInsets.only(bottom: 10),
+                padding: const EdgeInsets.all(14),
                 decoration: BoxDecoration(
                   color: const Color(0xFF020617),
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: const Color(0xFF1E293B)),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(
+                    color: appointment.color.withValues(alpha: 0.6),
+                  ),
                 ),
                 child: Row(
                   children: [
                     Container(
-                      padding: const EdgeInsets.all(12),
+                      width: 4,
+                      height: 56,
                       decoration: BoxDecoration(
-                        color: const Color(0xFF10B981).withValues(alpha: 0.15),
-                        borderRadius: BorderRadius.circular(10),
-                      ),
-                      child: const Icon(
-                        Icons.event_available,
-                        color: Color(0xFF34D399),
-                        size: 24,
+                        color: appointment.color,
+                        borderRadius: BorderRadius.circular(4),
                       ),
                     ),
-                    const SizedBox(width: 16),
+                    const SizedBox(width: 12),
+                    Icon(
+                      appointment.isInspection
+                          ? Icons.fact_check_outlined
+                          : Icons.directions_car_outlined,
+                      color: appointment.color,
+                    ),
+                    const SizedBox(width: 10),
                     Expanded(
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Row(
-                            children: [
-                              Expanded(
-                                child: Text(
-                                  clientName,
-                                  style: const TextStyle(
-                                    fontSize: 14,
-                                    fontWeight: FontWeight.bold,
-                                    color: Colors.white,
-                                  ),
-                                ),
-                              ),
-                              if (cpfCnpj.isNotEmpty)
-                                Text(
-                                  'CPF/CNPJ: $cpfCnpj',
-                                  style: const TextStyle(
-                                    fontSize: 11,
-                                    color: Color(0xFF94A3B8),
-                                  ),
-                                ),
-                            ],
-                          ),
-                          const SizedBox(height: 4),
                           Text(
-                            'Serviço: ${req.serviceName} | Veículo: $vehicleName (Placa: $plate)',
-                            style: const TextStyle(
-                              fontSize: 12,
-                              color: Color(0xFF94A3B8),
+                            '${appointment.label} — $time',
+                            style: TextStyle(
+                              color: appointment.color,
+                              fontWeight: FontWeight.bold,
+                              fontSize: 13,
                             ),
                           ),
                           const SizedBox(height: 4),
                           Text(
-                            'Protocolo: ${req.id} | Tel: $phone',
+                            '$clientName | $vehicleName | Placa: $plate',
                             style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 12,
+                            ),
+                          ),
+                          Text(
+                            'Serviço: ${request.serviceName} | Protocolo: ${request.id}',
+                            style: const TextStyle(
+                              color: Color(0xFFCBD5E1),
                               fontSize: 11,
-                              color: Color(0xFF64748B),
                             ),
                           ),
                         ],
                       ),
-                    ),
-                    Column(
-                      crossAxisAlignment: CrossAxisAlignment.end,
-                      children: [
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 8,
-                            vertical: 4,
-                          ),
-                          decoration: BoxDecoration(
-                            color: const Color(0xFF2563EB)
-                                .withValues(alpha: 0.2),
-                            borderRadius: BorderRadius.circular(6),
-                          ),
-                          child: const Text(
-                            'Agendado',
-                            style: TextStyle(
-                              fontSize: 11,
-                              color: Color(0xFF60A5FA),
-                              fontWeight: FontWeight.bold,
-                            ),
-                          ),
-                        ),
-                        const SizedBox(height: 6),
-                        Text(
-                          _formatDate(req.criadoEm),
-                          style: const TextStyle(
-                            fontSize: 11,
-                            color: Color(0xFF94A3B8),
-                          ),
-                        ),
-                      ],
                     ),
                   ],
                 ),
@@ -3164,15 +4341,35 @@ class _AdminKanbanPageState extends State<AdminKanbanPage> {
       ),
     );
   }
+
+  Widget _agendaLegend({required Color color, required String label}) {
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Container(
+          width: 9,
+          height: 9,
+          decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+        ),
+        const SizedBox(width: 6),
+        Text(
+          label,
+          style: const TextStyle(color: Color(0xFFCBD5E1), fontSize: 11),
+        ),
+      ],
+    );
+  }
 }
 
 /// Diálogo para anexar arquivos PDF (CRLV-e e Guia IPVA) na conclusão do serviço
 class ConcluirProcessoDialog extends StatefulWidget {
   final OrderModel order;
   final String serviceId;
+  final bool apenasGuiaIpva;
   final Future<bool> Function(
     Map<String, String> docsMap,
     Map<String, String> docsPathsMap,
+    Map<String, Uint8List> docsBytesMap,
     String observacaoFinal,
   )
   onConfirmar;
@@ -3181,6 +4378,7 @@ class ConcluirProcessoDialog extends StatefulWidget {
     super.key,
     required this.order,
     required this.serviceId,
+    this.apenasGuiaIpva = false,
     required this.onConfirmar,
   });
 
@@ -3191,9 +4389,12 @@ class ConcluirProcessoDialog extends StatefulWidget {
 class _ConcluirProcessoDialogState extends State<ConcluirProcessoDialog> {
   String? _crlvFileName;
   String? _crlvFilePath;
+  Uint8List? _crlvFileBytes;
   bool _incluirIpva = false;
   String? _ipvaFileName;
   String? _ipvaFilePath;
+  Uint8List? _ipvaFileBytes;
+  String? _erroSelecao;
   bool _enviando = false;
 
   bool get _isCnh =>
@@ -3205,8 +4406,9 @@ class _ConcluirProcessoDialogState extends State<ConcluirProcessoDialog> {
     super.initState();
     final isEmplacamento =
         widget.order.servicoTitulo.toLowerCase().contains('emplacamento') ||
-        widget.serviceId.toLowerCase().contains('emplacamento');
-    _incluirIpva = isEmplacamento;
+        widget.serviceId.toLowerCase().contains('emplacamento') ||
+        widget.serviceId.toLowerCase() == 'first_registration';
+    _incluirIpva = widget.apenasGuiaIpva || isEmplacamento;
     if (_isCnh) {
       _crlvFileName = 'CNH_Digital_${widget.order.protocolo}.pdf';
     } else {
@@ -3224,14 +4426,26 @@ class _ConcluirProcessoDialogState extends State<ConcluirProcessoDialog> {
         type: FileType.custom,
         allowedExtensions: const ['pdf'],
       );
-      if (files.isNotEmpty) {
-        final file = files.first;
-        setState(() {
-          _crlvFileName = file.name;
-          _crlvFilePath = file.path;
-        });
+      if (files.isEmpty) return;
+      final file = files.first;
+      final bytes = await file.readAsBytes();
+      if (bytes.isEmpty) {
+        throw StateError('Não foi possível ler o PDF selecionado.');
       }
-    } catch (_) {}
+      if (!mounted) return;
+      setState(() {
+        _erroSelecao = null;
+        _crlvFileName = file.name;
+        _crlvFilePath = file.path;
+        _crlvFileBytes = bytes;
+      });
+    } catch (error) {
+      if (mounted) {
+        setState(
+          () => _erroSelecao = 'Não foi possível selecionar o PDF: $error',
+        );
+      }
+    }
   }
 
   Future<void> _selecionarIpvaPdf() async {
@@ -3240,29 +4454,45 @@ class _ConcluirProcessoDialogState extends State<ConcluirProcessoDialog> {
         type: FileType.custom,
         allowedExtensions: const ['pdf'],
       );
-      if (files.isNotEmpty) {
-        final file = files.first;
-        setState(() {
-          _ipvaFileName = file.name;
-          _ipvaFilePath = file.path;
-        });
+      if (files.isEmpty) return;
+      final file = files.first;
+      final bytes = await file.readAsBytes();
+      if (bytes.isEmpty) {
+        throw StateError('Não foi possível ler o PDF selecionado.');
       }
-    } catch (_) {}
+      if (!mounted) return;
+      setState(() {
+        _erroSelecao = null;
+        _ipvaFileName = file.name;
+        _ipvaFilePath = file.path;
+        _ipvaFileBytes = bytes;
+      });
+    } catch (error) {
+      if (mounted) {
+        setState(
+          () => _erroSelecao = 'Não foi possível selecionar o PDF: $error',
+        );
+      }
+    }
   }
 
   @override
   Widget build(BuildContext context) {
+    final hasCrlvPdf =
+        (_crlvFileBytes?.isNotEmpty ?? false) ||
+        (_crlvFilePath?.isNotEmpty ?? false);
+    final hasIpvaPdf =
+        (_ipvaFileBytes?.isNotEmpty ?? false) ||
+        (_ipvaFilePath?.isNotEmpty ?? false);
+    final podeEnviar = widget.apenasGuiaIpva ? hasIpvaPdf : hasCrlvPdf;
     final docLabelText = _isCnh
         ? '1. CNH Digital / Documento Oficial (PDF):'
         : '1. Documento CRLV-e (PDF):';
     final selectBtnText = _isCnh
-        ? (_crlvFilePath != null
+        ? (hasCrlvPdf
               ? 'Alterar PDF CNH Digital'
               : 'Selecionar Arquivo PDF CNH Digital')
-        : (_crlvFilePath != null
-              ? 'Alterar PDF CRLV-e'
-              : 'Selecionar Arquivo PDF CRLV-e');
-    final podeConcluir = _crlvFilePath != null && _crlvFilePath!.isNotEmpty;
+        : (hasCrlvPdf ? 'Alterar PDF CRLV-e' : 'Selecionar Arquivo PDF CRLV-e');
 
     return AlertDialog(
       backgroundColor: const Color(0xFF0F172A),
@@ -3275,7 +4505,9 @@ class _ConcluirProcessoDialogState extends State<ConcluirProcessoDialog> {
           const Icon(Icons.picture_as_pdf, color: Colors.redAccent, size: 22),
           const SizedBox(width: 8),
           Text(
-            _isCnh
+            widget.apenasGuiaIpva
+                ? 'Enviar Guia de IPVA (PDF)'
+                : _isCnh
                 ? 'Anexar CNH Digital (PDF)'
                 : 'Anexar Documentos Emitidos (PDF)',
             style: const TextStyle(
@@ -3294,120 +4526,124 @@ class _ConcluirProcessoDialogState extends State<ConcluirProcessoDialog> {
             mainAxisSize: MainAxisSize.min,
             children: [
               Text(
-                _isCnh
+                widget.apenasGuiaIpva
+                    ? 'Selecione o PDF oficial da Guia de IPVA emitida para este veículo:'
+                    : _isCnh
                     ? 'Anexe o arquivo PDF da CNH Digital emitida pelo DETRAN-MG/SENATRAN:'
                     : 'Anexe o arquivo PDF do CRLV-e e, caso seja 1º Emplacamento, selecione também a Guia de IPVA:',
-                style: const TextStyle(fontSize: 12, color: Color(0xFF94A3B8)),
+                style: const TextStyle(fontSize: 12, color: Color(0xFFCBD5E1)),
               ),
               const SizedBox(height: 16),
 
-              // ANEXO DOCUMENTO PRINCIPAL (CRLV-E / CNH)
-              Text(
-                docLabelText,
-                style: const TextStyle(
-                  fontSize: 13,
-                  fontWeight: FontWeight.bold,
-                  color: Colors.white,
+              if (!widget.apenasGuiaIpva) ...[
+                // ANEXO DOCUMENTO PRINCIPAL (CRLV-E / CNH)
+                Text(
+                  docLabelText,
+                  style: const TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.bold,
+                    color: Colors.white,
+                  ),
                 ),
-              ),
-              const SizedBox(height: 6),
-              Container(
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  color: const Color(0xFF020617),
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(color: const Color(0xFF334155)),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        const Icon(
-                          Icons.picture_as_pdf,
-                          color: Colors.redAccent,
-                          size: 20,
-                        ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: Text(
-                            _crlvFileName ?? 'Nenhum PDF selecionado',
-                            style: const TextStyle(
-                              fontSize: 12,
-                              fontWeight: FontWeight.bold,
-                              color: Colors.white,
+                const SizedBox(height: 6),
+                Container(
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF020617),
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: const Color(0xFF334155)),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          const Icon(
+                            Icons.picture_as_pdf,
+                            color: Colors.redAccent,
+                            size: 20,
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              _crlvFileName ?? 'Nenhum PDF selecionado',
+                              style: const TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.bold,
+                                color: Colors.white,
+                              ),
                             ),
                           ),
+                        ],
+                      ),
+                      if (_crlvFilePath != null) ...[
+                        const SizedBox(height: 4),
+                        Text(
+                          'Caminho: $_crlvFilePath',
+                          style: const TextStyle(
+                            fontSize: 10,
+                            color: Color(0xFF64748B),
+                          ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
                         ),
                       ],
-                    ),
-                    if (_crlvFilePath != null) ...[
-                      const SizedBox(height: 4),
-                      Text(
-                        'Caminho: $_crlvFilePath',
-                        style: const TextStyle(
-                          fontSize: 10,
-                          color: Color(0xFF64748B),
+                      const SizedBox(height: 8),
+                      SizedBox(
+                        width: double.infinity,
+                        child: OutlinedButton.icon(
+                          onPressed: _selecionarCrlvPdf,
+                          icon: const Icon(
+                            Icons.file_upload,
+                            size: 16,
+                            color: Color(0xFF60A5FA),
+                          ),
+                          label: Text(selectBtnText),
+                          style: OutlinedButton.styleFrom(
+                            side: const BorderSide(color: Color(0xFF2563EB)),
+                            foregroundColor: const Color(0xFF60A5FA),
+                            padding: const EdgeInsets.symmetric(vertical: 8),
+                          ),
                         ),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
                       ),
                     ],
-                    const SizedBox(height: 8),
-                    SizedBox(
-                      width: double.infinity,
-                      child: OutlinedButton.icon(
-                        onPressed: _selecionarCrlvPdf,
-                        icon: const Icon(
-                          Icons.file_upload,
-                          size: 16,
-                          color: Color(0xFF60A5FA),
-                        ),
-                        label: Text(selectBtnText),
-                        style: OutlinedButton.styleFrom(
-                          side: const BorderSide(color: Color(0xFF2563EB)),
-                          foregroundColor: const Color(0xFF60A5FA),
-                          padding: const EdgeInsets.symmetric(vertical: 8),
-                        ),
-                      ),
-                    ),
-                  ],
+                  ),
                 ),
-              ),
+              ],
 
               if (!_isCnh) ...[
-                const SizedBox(height: 16),
-
-                // ANEXO GUIA DE IPVA (SE PRIMEIRO EMPLACAMENTO)
-                SwitchListTile(
-                  contentPadding: EdgeInsets.zero,
-                  activeThumbColor: const Color(0xFF10B981),
-                  title: const Text(
-                    '2. Enviar Guia de IPVA (1º Emplacamento)?',
-                    style: TextStyle(
-                      fontSize: 13,
-                      fontWeight: FontWeight.bold,
-                      color: Colors.white,
+                if (!widget.apenasGuiaIpva) ...[
+                  const SizedBox(height: 16),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    activeThumbColor: const Color(0xFF10B981),
+                    title: const Text(
+                      '2. Enviar Guia de IPVA (1º Emplacamento)?',
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.bold,
+                        color: Colors.white,
+                      ),
                     ),
+                    subtitle: const Text(
+                      'Você pode deixar a guia pendente e enviá-la depois.',
+                      style: TextStyle(fontSize: 11, color: Color(0xFFCBD5E1)),
+                    ),
+                    value: _incluirIpva,
+                    onChanged: (val) {
+                      setState(() {
+                        _incluirIpva = val;
+                        if (val && _ipvaFileName == null) {
+                          _ipvaFileName =
+                              'Guia_IPVA_Primeiro_Emplacamento_${widget.order.protocolo}.pdf';
+                        }
+                      });
+                    },
                   ),
-                  subtitle: const Text(
-                    'Habilite para anexar a guia de IPVA em PDF para o cliente.',
-                    style: TextStyle(fontSize: 11, color: Color(0xFF94A3B8)),
-                  ),
-                  value: _incluirIpva,
-                  onChanged: (val) {
-                    setState(() {
-                      _incluirIpva = val;
-                      if (val && _ipvaFileName == null) {
-                        _ipvaFileName =
-                            'Guia_IPVA_Primeiro_Emplacamento_${widget.order.protocolo}.pdf';
-                      }
-                    });
-                  },
-                ),
+                ],
 
-                if (_incluirIpva) ...[
-                  const SizedBox(height: 6),
+                if (widget.apenasGuiaIpva || _incluirIpva) ...[
+                  if (!widget.apenasGuiaIpva) const SizedBox(height: 6),
                   Container(
                     padding: const EdgeInsets.all(12),
                     decoration: BoxDecoration(
@@ -3463,7 +4699,7 @@ class _ConcluirProcessoDialogState extends State<ConcluirProcessoDialog> {
                               color: Color(0xFF34D399),
                             ),
                             label: Text(
-                              _ipvaFilePath != null
+                              hasIpvaPdf
                                   ? 'Alterar PDF Guia IPVA'
                                   : 'Selecionar Arquivo PDF Guia IPVA',
                             ),
@@ -3479,11 +4715,21 @@ class _ConcluirProcessoDialogState extends State<ConcluirProcessoDialog> {
                   ),
                 ],
               ],
-              if (!podeConcluir) ...[
+              if (!podeEnviar) ...[
                 const SizedBox(height: 12),
                 const Text(
-                  'Selecione o PDF principal do documento antes de concluir o processo.',
+                  'Selecione o PDF original emitido para enviar ao cliente.',
                   style: TextStyle(fontSize: 11, color: Color(0xFFFCA5A5)),
+                ),
+              ],
+              if (_erroSelecao != null) ...[
+                const SizedBox(height: 8),
+                Text(
+                  _erroSelecao!,
+                  style: const TextStyle(
+                    fontSize: 11,
+                    color: Color(0xFFFCA5A5),
+                  ),
                 ),
               ],
             ],
@@ -3495,54 +4741,62 @@ class _ConcluirProcessoDialogState extends State<ConcluirProcessoDialog> {
           onPressed: _enviando ? null : () => Navigator.pop(context),
           child: const Text(
             'Cancelar',
-            style: TextStyle(color: Color(0xFF94A3B8)),
+            style: TextStyle(color: Color(0xFFCBD5E1)),
           ),
         ),
         ElevatedButton.icon(
-          onPressed: !podeConcluir || _enviando
+          onPressed: !podeEnviar || _enviando
               ? null
               : () async {
                   setState(() => _enviando = true);
                   final docKey = _isCnh
                       ? 'CNH Digital / Documento Oficial (PDF)'
-                      : 'CRLV-e / Documento Oficial (PDF)';
-
+                      : _crlvDocumentKey;
                   final docsMap = <String, String>{
-                    docKey:
-                        _crlvFileName ??
-                        (_isCnh
-                            ? 'CNH_Digital_${widget.order.protocolo}.pdf'
-                            : 'CRLV_Digital_${widget.order.protocolo}.pdf'),
-                    if (_incluirIpva)
-                      'Guia de IPVA (1º Emplacamento PDF)':
+                    if (!widget.apenasGuiaIpva)
+                      docKey:
+                          _crlvFileName ??
+                          (_isCnh
+                              ? 'CNH_Digital_${widget.order.protocolo}.pdf'
+                              : 'CRLV_Digital_${widget.order.protocolo}.pdf'),
+                    if ((widget.apenasGuiaIpva || _incluirIpva) && hasIpvaPdf)
+                      _ipvaDocumentKey:
                           _ipvaFileName ??
                           'Guia_IPVA_${widget.order.protocolo}.pdf',
                   };
-
                   final docsPathsMap = <String, String>{
-                    if (_crlvFilePath != null && _crlvFilePath!.isNotEmpty)
+                    if (!widget.apenasGuiaIpva &&
+                        _crlvFilePath != null &&
+                        _crlvFilePath!.isNotEmpty)
                       docKey: _crlvFilePath!,
-                    if (_incluirIpva &&
+                    if ((widget.apenasGuiaIpva || _incluirIpva) &&
                         _ipvaFilePath != null &&
                         _ipvaFilePath!.isNotEmpty)
-                      'Guia de IPVA (1º Emplacamento PDF)': _ipvaFilePath!,
+                      _ipvaDocumentKey: _ipvaFilePath!,
                   };
-
-                  final obsFinal = _incluirIpva
-                      ? 'Serviço finalizado! O documento CRLV-e e a Guia de IPVA (PDF) foram anexados e estão disponíveis para download.'
+                  final docsBytesMap = <String, Uint8List>{
+                    if (!widget.apenasGuiaIpva && _crlvFileBytes != null)
+                      docKey: _crlvFileBytes!,
+                    if ((widget.apenasGuiaIpva || _incluirIpva) &&
+                        _ipvaFileBytes != null)
+                      _ipvaDocumentKey: _ipvaFileBytes!,
+                  };
+                  final obsFinal = widget.apenasGuiaIpva
+                      ? 'Guia de IPVA emitida e disponibilizada ao cliente.'
                       : _isCnh
-                      ? 'Serviço finalizado com sucesso! A CNH Digital (PDF) foi anexada e está disponível para download.'
-                      : 'Serviço finalizado com sucesso! O documento CRLV-e (PDF) foi anexado e está disponível para download.';
+                      ? 'CNH Digital emitida e disponibilizada ao cliente.'
+                      : 'Documento CRLV-e emitido e disponibilizado ao cliente.';
 
                   final sucesso = await widget.onConfirmar(
                     docsMap,
                     docsPathsMap,
+                    docsBytesMap,
                     obsFinal,
                   );
                   if (sucesso) {
                     if (context.mounted) Navigator.pop(context);
-                  } else {
-                    if (mounted) setState(() => _enviando = false);
+                  } else if (mounted) {
+                    setState(() => _enviando = false);
                   }
                 },
           icon: _enviando
@@ -3556,7 +4810,11 @@ class _ConcluirProcessoDialogState extends State<ConcluirProcessoDialog> {
                 )
               : const Icon(Icons.check_circle, size: 16),
           label: Text(
-            _enviando ? 'Enviando PDFs...' : 'Concluir e Enviar ao Cliente',
+            _enviando
+                ? 'Enviando PDFs...'
+                : widget.apenasGuiaIpva
+                ? 'Enviar Guia de IPVA'
+                : 'Enviar documentos ao cliente',
           ),
           style: ElevatedButton.styleFrom(
             backgroundColor: const Color(0xFF047857),
